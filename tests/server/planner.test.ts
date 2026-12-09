@@ -169,4 +169,27 @@ describe('planner.chat API', () => {
     expect(msgs[0].role).toBe('user');
     expect(msgs.at(-1)).toEqual({ role: 'user', content: 'hello' });
   });
+
+  it('keeps separate chats: history comes only from the chat the message belongs to', async () => {
+    const reply = (t: string) => ({ text: t, stop: 'end_turn', content: [{ type: 'text', text: t }] });
+
+    // No chat id → a new chat, named after the first message.
+    script.push(reply('Launch plan ready.'));
+    const first = (await events(await plannerPOST(req({ message: 'Plan the Atlas launch' })))).find((e) => e.type === 'done');
+    expect(first.chat).toMatchObject({ title: 'Plan the Atlas launch' });
+    expect(first.user.chatId).toBe(first.chat.id);
+
+    // Same chat → the earlier exchange is sent as history.
+    script.push(reply('Moved it.'));
+    const second = (await events(await plannerPOST(req({ message: 'Move it a week later', chatId: first.chat.id })))).find((e) => e.type === 'done');
+    expect(second.chat.id).toBe(first.chat.id);
+    expect((calls.at(-1)!.messages as { content: unknown }[]).map((m) => m.content)).toEqual(['Plan the Atlas launch', 'Launch plan ready.', 'Move it a week later']);
+
+    // A different (new) chat → no history from the first one.
+    calls.length = 0;
+    script.push(reply('Here is a gym routine.'));
+    const third = (await events(await plannerPOST(req({ message: 'Gym routine please' })))).find((e) => e.type === 'done');
+    expect(third.chat.id).not.toBe(first.chat.id);
+    expect(calls[0].messages).toEqual([{ role: 'user', content: 'Gym routine please' }]);
+  });
 });

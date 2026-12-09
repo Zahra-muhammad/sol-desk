@@ -8,6 +8,8 @@ import {
   type Item,
   type ItemType,
   type Alarm,
+  type ChatInfo,
+  type ChatMessage,
   type Note,
   type ProjectKey,
   type Settings,
@@ -17,7 +19,7 @@ import {
   type WinLayout,
 } from '@/lib/shared/types';
 import { running } from '@/lib/shared/time';
-import { api, post } from './api';
+import { api, call, post } from './api';
 import { debounced, flushAllDebounced } from './debounce';
 import { idbOutbox } from './idb';
 import { tasks } from './selectors';
@@ -622,6 +624,51 @@ function onUnauthorized() {
   if (engine) engine.paused = true;
 }
 
+// ---------------------------------------------------------------- chats
+
+const CHAT_KEY = 'desk.chat';
+
+/** Remember the open chat on this device. */
+export function rememberChat(id: string | null) {
+  try {
+    if (id) localStorage.setItem(CHAT_KEY, id);
+    else localStorage.removeItem(CHAT_KEY);
+  } catch {
+    /* per-device convenience only */
+  }
+}
+
+/** Fetch one chat's messages into planner.chat. */
+export async function loadChatMessages(id: string) {
+  const r = await call<{ chat: ChatInfo; messages: ChatMessage[] }>(`/api/chats/messages?id=${encodeURIComponent(id)}`);
+  const s = S();
+  if (s.chatId !== id || s.chatBusy) return;
+  if (r.ok) setDesk({ chat: r.data.messages });
+  else if (r.status === 404) receiveChats(s.chats.filter((c) => c.id !== id));
+}
+
+/**
+ * A chat list from the server. Keeps the open chat when it still exists (and refetches it if it has new messages);
+ * if it was deleted on another device, moves to the most recent one. `first` picks the chat this device used last.
+ */
+export function receiveChats(list: ChatInfo[], first = false) {
+  const s = S();
+  let id = s.chatId;
+  if (first) {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(CHAT_KEY);
+    } catch {
+      /* ignore */
+    }
+    id = saved && list.some((c) => c.id === saved) ? saved : (list[0]?.id ?? null);
+  } else if (id && !list.some((c) => c.id === id) && !s.chatBusy) id = list[0]?.id ?? null;
+  const before = s.chats.find((c) => c.id === id);
+  const after = list.find((c) => c.id === id);
+  setDesk({ chats: list, chatId: id, ...(id !== s.chatId ? { chat: [], live: null } : {}) });
+  if (id && after && !s.chatBusy && (first || id !== s.chatId || before?.updatedAt !== after.updatedAt)) void loadChatMessages(id);
+}
+
 // ---------------------------------------------------------------- sync
 
 let engine: SyncEngine | null = null;
@@ -691,7 +738,7 @@ export function startSync(cursor: string) {
       onPulled: (d, pending) => {
         receiveRecords(d, pending);
         if (d.settings) receiveSettings(d.settings, pending);
-        if (d.chat && !S().chatBusy) setDesk({ chat: d.chat });
+        if (d.chats) receiveChats(d.chats);
       },
       onUnauthorized,
     },
@@ -714,8 +761,8 @@ export function loadState(state: DeskState, fresh: boolean) {
     notes: Object.fromEntries((state.notes ?? []).map((x) => [x.id, x])),
     alarms: Object.fromEntries((state.alarms ?? []).map((x) => [x.id, x])),
     settings: state.settings,
-    chat: state.chat,
   });
+  receiveChats(state.chats ?? [], true);
 
   if (fresh && !S().open.length) {
     const geo: Partial<Record<WinKey, Geo>> = {};

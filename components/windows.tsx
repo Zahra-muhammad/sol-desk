@@ -10,7 +10,7 @@ import {
   patchSettings,
   saveItem,
 } from '@/lib/client/actions';
-import { ask, clearChat } from '@/lib/client/chat';
+import { ask, deleteChat, newChat, openChat, renameChat } from '@/lib/client/chat';
 import { flushDebounced } from '@/lib/client/debounce';
 import { useNow } from '@/lib/client/hooks';
 import { md } from '@/lib/client/markdown';
@@ -533,8 +533,6 @@ export function Future() {
 
 // ---------------------------------------------------------------- planner.chat
 
-export const CHIPS = ['Plan my day', 'Plan my week', 'What am I forgetting?', 'Split my time between projects', 'Make me a morning routine'];
-
 function Typing() {
   return (
     <span className="typing" aria-label="Planner is typing">
@@ -547,6 +545,8 @@ function Typing() {
 
 export function Chat() {
   const chat = useDesk((s) => s.chat);
+  const chats = useDesk((s) => s.chats);
+  const chatId = useDesk((s) => s.chatId);
   const live = useDesk((s) => s.live);
   const busy = useDesk((s) => s.chatBusy);
   const msgs = useRef<HTMLDivElement>(null);
@@ -560,13 +560,26 @@ export function Chat() {
   const has = chat.length > 0 || !!live;
   return (
     <div className="chat">
+      <div className="chead">
+        <select className="in" aria-label="Chat" value={chatId ?? ''} disabled={busy} onChange={(e) => (e.target.value ? openChat(e.target.value) : newChat())}>
+          {!chatId && <option value="">New chat</option>}
+          {chats.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.title}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="btn gh" onClick={newChat} disabled={busy} title="Start a new chat for a different task">
+          + New
+        </button>
+      </div>
       <div className="msgs" id="msgs" aria-live="polite">
         {!has && (
           <div className="msg b">
             <p>
-              Hi Sol. I can see your calendar, meetings, to-dos, notes, alarms and tracked time. Ask me to plan your day or week, split time between your
-              two projects, or turn a messy list into a schedule — and I can do things for you: add or move plans, tick off to-dos, set alarms (“timer till
-              4pm”), track time, write notes, rename projects or switch the theme.
+              {chatId
+                ? 'Loading this chat…'
+                : 'New chat. Tell me what to plan or what to change — add or move plans, set alarms, track time, write notes, make or rename project folders, or restyle anything on the desk (“make the last ten days green”).'}
             </p>
           </div>
         )}
@@ -595,13 +608,6 @@ export function Chat() {
             </div>
           </>
         )}
-      </div>
-      <div className="chips">
-        {CHIPS.map((q) => (
-          <button key={q} type="button" onClick={() => void ask(q)}>
-            {q}
-          </button>
-        ))}
       </div>
       <form
         className="cin"
@@ -870,14 +876,7 @@ export function WindowFooter({ k }: { k: WinKey }) {
         </>
       );
     case 'chat':
-      return (
-        <>
-          <span>Planner · ideas, not orders</span>
-          <button type="button" onClick={() => void clearChat()}>
-            Clear chat
-          </button>
-        </>
-      );
+      return <ChatFooter />;
     case 'timer':
       return <TimerFooter />;
     case 'notes':
@@ -891,6 +890,28 @@ export function WindowFooter({ k }: { k: WinKey }) {
     default:
       return null;
   }
+}
+
+function ChatFooter() {
+  const n = useDesk((s) => s.chats.length);
+  const started = useDesk((s) => !!s.chatId);
+  return (
+    <>
+      <span>
+        {n} chat{n === 1 ? '' : 's'}
+      </span>
+      {started && (
+        <span className="ftbtns">
+          <button type="button" onClick={() => void renameChat()}>
+            Rename
+          </button>
+          <button type="button" onClick={() => void deleteChat()}>
+            Delete chat
+          </button>
+        </span>
+      )}
+    </>
+  );
 }
 
 export const hasFooter = (k: WinKey) => k !== 'form';

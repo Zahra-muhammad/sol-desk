@@ -123,6 +123,8 @@ export const PlannerIn = z.object({
   message: z.string().trim().min(1).max(4000),
   /** The browser time zone, so "4pm" means 4pm where Sol is. Falls back to Asia/Dubai. */
   tz: z.string().max(64).optional(),
+  /** Which chat this message belongs to; a new chat is started when it's missing or unknown. */
+  chatId: z.string().regex(ID_RE).optional(),
 });
 
 /** Imported time entries and notes win over the server's copy, like imported items. */

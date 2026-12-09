@@ -172,9 +172,10 @@ textarea.in{height:auto;min-height:70px;padding:9px 11px;resize:vertical;line-he
 .msg.b{align-self:flex-start;background:var(--chip);box-shadow:0 0 0 1px var(--line) inset;border-bottom-left-radius:4px}
 .msg ul{margin:4px 0;padding-left:18px}.msg p{margin:0 0 6px}.msg p:last-child{margin:0}
 .msg .added{display:inline-block;margin-top:6px;font-size:12px;color:var(--ok-ink)}
-.chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 16px 10px}
-.chips button{font-size:12px;padding:6px 10px;border-radius:99px;background:var(--chip);box-shadow:0 0 0 1px var(--line) inset;color:var(--mut)}
-.chips button:hover{color:var(--ink)}
+.chead{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.chead select{flex:1;min-width:0;height:32px;padding:0 8px;font-size:13px}
+.chead .btn{height:32px;padding:0 10px;font-size:12.5px}
+.ftbtns{display:flex;gap:12px}
 .cin{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--line)}
 .typing{display:inline-flex;gap:4px}.typing i{width:6px;height:6px;border-radius:50%;background:var(--mut);animation:bl 1s infinite}
 .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}

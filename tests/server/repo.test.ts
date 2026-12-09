@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DB } from '@/lib/server/db/connect';
-import { chatMessages, items } from '@/lib/server/db/schema';
+import { chatMessages, chats, items } from '@/lib/server/db/schema';
 import {
   addChat,
-  clearChat,
+  createChat,
+  deleteChat,
+  listChat,
+  listChats,
   exportAll,
   getDelta,
   getItem,
@@ -27,6 +30,7 @@ afterAll(() => close());
 beforeEach(async () => {
   await db.delete(items);
   await db.delete(chatMessages);
+  await db.delete(chats);
 });
 
 describe('save', () => {
@@ -115,12 +119,31 @@ describe('settings, chat, layout', () => {
     expect(s.theme).toBe('dark');
   });
 
-  it('clearing the chat shows up in the delta', async () => {
-    await addChat(db, 'user', 'hi');
+  it('keeps separate chats, each with its own messages', async () => {
+    const a = await createChat(db, 'Plan the launch');
+    const b = await createChat(db, 'Gym routine');
+    await addChat(db, a.id, 'user', 'launch?');
+    await addChat(db, b.id, 'user', 'gym?');
+    await addChat(db, b.id, 'assistant', 'Mon/Wed/Fri');
+    expect((await listChat(db, a.id)).map((m) => m.content)).toEqual(['launch?']);
+    expect((await listChat(db, b.id)).map((m) => m.content)).toEqual(['gym?', 'Mon/Wed/Fri']);
+    // The chat written to last comes first.
+    expect((await listChats(db)).map((c) => c.title)).toEqual(['Gym routine', 'Plan the launch']);
+  });
+
+  it('new messages and deleted chats show up in the delta', async () => {
+    const a = await createChat(db, 'One');
+    const b = await createChat(db, 'Two');
     const { cursor } = await getState(db);
-    await clearChat(db);
+    await new Promise((r) => setTimeout(r, 15));
+    const quiet = await getDelta(db, new Date(Date.now() + 60_000));
+    expect(quiet.chats).toBeNull();
+    await addChat(db, a.id, 'user', 'hi');
+    expect((await getDelta(db, new Date(cursor))).chats?.map((c) => c.title)).toEqual(['One', 'Two']);
+    await deleteChat(db, b.id);
     const d = await getDelta(db, new Date(cursor));
-    expect(d.chat).toEqual([]);
+    expect(d.chats?.map((c) => c.title)).toEqual(['One']);
+    expect(await listChat(db, b.id)).toEqual([]);
   });
 });
 
@@ -130,8 +153,9 @@ describe('export and import', () => {
     const b = makeItem({ type: 'event', title: 'Gym', date: '2026-11-20', time: '07:00', dur: 60 });
     await pushItems(db, [a, b]);
     await patchSettings(db, { p1Name: 'Atlas', p2Name: 'Bloom', theme: 'light' });
-    await addChat(db, 'user', 'Plan my day');
-    await addChat(db, 'assistant', 'Here you go', 0);
+    const c = await createChat(db, 'Morning');
+    await addChat(db, c.id, 'user', 'Plan my day');
+    await addChat(db, c.id, 'assistant', 'Here you go', 0, 'Added 1 item');
     await putLayout(db, [{ key: 'today', x: 10, y: 20, w: 350, h: 470, open: true, z: 0 }]);
 
     const backup = JSON.parse(JSON.stringify(await exportAll(db)));
@@ -146,14 +170,19 @@ describe('export and import', () => {
       expect(st.items.map((x) => x.title).sort()).toEqual(['Gym', 'Plan launch']);
       expect(st.items.find((x) => x.title === 'Plan launch')).toMatchObject({ date: '2026-12-01', project: 'p2', notes: 'n' });
       expect(st.settings).toMatchObject({ p1: { name: 'Atlas' }, p2: { name: 'Bloom' }, theme: 'light' });
-      expect(st.chat.map((m) => m.content)).toEqual(['Plan my day', 'Here you go']);
+      expect(st.chats.map((x) => x.title)).toEqual(['Morning']);
+      expect((await listChat(other.db, c.id)).map((m) => [m.content, m.actions])).toEqual([
+        ['Plan my day', ''],
+        ['Here you go', 'Added 1 item'],
+      ]);
       expect(st.layout).toEqual([{ key: 'today', x: 10, y: 20, w: 350, h: 470, open: true, z: 0 }]);
 
       // Importing the same file twice doesn't duplicate anything.
       await importBackup(other.db, backup);
       const again = await getState(other.db);
       expect(again.items).toHaveLength(2);
-      expect(again.chat).toHaveLength(2);
+      expect(again.chats).toHaveLength(1);
+      expect(await listChat(other.db, c.id)).toHaveLength(2);
     } finally {
       await other.close();
     }

@@ -4,7 +4,8 @@ import * as feedRoute from '@/app/api/feed/route';
 import * as feedArticle from '@/app/api/feed/article/route';
 import * as feedSaved from '@/app/api/feed/saved/route';
 import * as backupRoute from '@/app/api/backup/route';
-import * as chatClear from '@/app/api/chat/clear/route';
+import * as chatsRoute from '@/app/api/chats/route';
+import * as chatMessagesRoute from '@/app/api/chats/messages/route';
 import * as heartbeat from '@/app/api/auth/heartbeat/route';
 import * as lockRoute from '@/app/api/auth/lock/route';
 import * as login from '@/app/api/auth/login/route';
@@ -66,7 +67,11 @@ describe('nothing without a session', () => {
     ['POST', syncRoute.POST, '/api/sync'],
     ['GET', backupRoute.GET, '/api/backup'],
     ['POST', backupRoute.POST, '/api/backup'],
-    ['POST', chatClear.POST, '/api/chat/clear'],
+    ['GET', chatsRoute.GET, '/api/chats'],
+    ['POST', chatsRoute.POST, '/api/chats'],
+    ['PATCH', chatsRoute.PATCH, '/api/chats'],
+    ['DELETE', chatsRoute.DELETE, '/api/chats?id=abc'],
+    ['GET', chatMessagesRoute.GET, '/api/chats/messages?id=abc'],
     ['POST', planner.POST, '/api/planner'],
     ['POST', heartbeat.POST, '/api/auth/heartbeat'],
     ['POST', lockRoute.POST, '/api/auth/lock'],
@@ -74,7 +79,7 @@ describe('nothing without a session', () => {
   ];
   it.each(routes)('%s %s → 401', async (method, fn, path) => {
     await setUpPassword();
-    const r = await fn(req(path, { method, body: method === 'POST' ? {} : undefined }));
+    const r = await fn(req(path, { method, body: method === 'POST' || method === 'PATCH' ? {} : undefined }));
     expect(r.status).toBe(401);
   });
 

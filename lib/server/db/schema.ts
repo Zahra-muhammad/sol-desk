@@ -124,6 +124,7 @@ export const settings = pgTable(
     p2Notes: text('p2_notes').notNull().default(''),
     theme: text('theme', { enum: ['dark', 'light'] }).notNull().default('dark'),
     sound: boolean('sound').notNull().default(true),
+    /** Last time a chat was deleted, so other devices drop it from their chat list. */
     chatClearedAt: tz('chat_cleared_at'),
     updatedAt: tz('updated_at').notNull().defaultNow(),
     syncedAt: tz('synced_at').notNull().defaultNow(),
@@ -131,10 +132,25 @@ export const settings = pgTable(
   (t) => [check('settings_singleton', sql`${t.id} = 1`)],
 );
 
+/** Separate planner conversations ("chats"), one per task. */
+export const chats = pgTable(
+  'chats',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull().default('New chat'),
+    createdAt: tz('created_at').notNull().defaultNow(),
+    /** Bumped on every new message, so the chat list sorts by most recent and other devices notice. */
+    updatedAt: tz('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('chats_updated_at_idx').on(t.updatedAt)],
+);
+
 export const chatMessages = pgTable(
   'chat_messages',
   {
     id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+    /** Which chat this message belongs to. */
+    chatId: text('chat_id'),
     role: text('role', { enum: ['user', 'assistant'] }).notNull(),
     content: text('content').notNull(),
     addedCount: integer('added_count').notNull().default(0),
@@ -142,7 +158,11 @@ export const chatMessages = pgTable(
     actions: text('actions').notNull().default(''),
     createdAt: tz('created_at').notNull().defaultNow(),
   },
-  (t) => [index('chat_messages_created_at_idx').on(t.createdAt), check('chat_role_check', sql`${t.role} in ('user', 'assistant')`)],
+  (t) => [
+    index('chat_messages_created_at_idx').on(t.createdAt),
+    index('chat_messages_chat_idx').on(t.chatId, t.id),
+    check('chat_role_check', sql`${t.role} in ('user', 'assistant')`),
+  ],
 );
 
 /** Window positions, sizes and which are open — so the desk looks the same on every device. */

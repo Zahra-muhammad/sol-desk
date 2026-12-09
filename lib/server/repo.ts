@@ -1,8 +1,9 @@
 import 'server-only';
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from 'drizzle-orm';
-import type { Alarm, Backup, ChatMessage, FeedItem, SavedArticle, DeskDelta, DeskState, Item, Note, Settings, SettingsPatch, TimeEntry, WinLayout } from '@/lib/shared/types';
+import { ID_RE, uid } from '@/lib/shared/ids';
+import type { Alarm, Backup, ChatInfo, ChatMessage, FeedItem, SavedArticle, DeskDelta, DeskState, Item, Note, Settings, SettingsPatch, TimeEntry, WinLayout } from '@/lib/shared/types';
 import type { DB } from './db/client';
-import { alarms, chatMessages, items, notes, savedArticles, settings, timeEntries, windowLayout } from './db/schema';
+import { alarms, chatMessages, chats, items, notes, savedArticles, settings, timeEntries, windowLayout } from './db/schema';
 import { feedUrl, sanitizeArticle } from './feeds';
 import { AlarmIn, EntryIn, ItemIn, LayoutIn, NoteIn, SettingsPatchIn, normalizeImportedEntry, normalizeImportedItem } from './validate';
 
@@ -71,7 +72,7 @@ function toSettings(r: SettingsRow): Settings {
 }
 
 function toChat(r: typeof chatMessages.$inferSelect): ChatMessage {
-  return { id: r.id, role: r.role, content: r.content, addedCount: r.addedCount, actions: r.actions, createdAt: r.createdAt.toISOString() };
+  return { id: r.id, chatId: r.chatId, role: r.role, content: r.content, addedCount: r.addedCount, actions: r.actions, createdAt: r.createdAt.toISOString() };
 }
 
 export function toAlarm(r: typeof alarms.$inferSelect): Alarm {
@@ -357,25 +358,52 @@ export async function patchSettings(db: DB, p: SettingsPatch): Promise<Settings>
   return getSettings(db);
 }
 
-// ---------------------------------------------------------------- chat
+// ---------------------------------------------------------------- chats
 
-export async function listChat(db: DB, limit = CHAT_LIMIT): Promise<ChatMessage[]> {
-  const rows = await db.select().from(chatMessages).orderBy(desc(chatMessages.id)).limit(limit);
+function toChatInfo(r: typeof chats.$inferSelect): ChatInfo {
+  return { id: r.id, title: r.title, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() };
+}
+
+/** Every chat, most recently used first. */
+export async function listChats(db: DB): Promise<ChatInfo[]> {
+  return (await db.select().from(chats).orderBy(desc(chats.updatedAt)).limit(200)).map(toChatInfo);
+}
+
+export async function getChatInfo(db: DB, id: string): Promise<ChatInfo | null> {
+  const [r] = await db.select().from(chats).where(eq(chats.id, id));
+  return r ? toChatInfo(r) : null;
+}
+
+export const chatTitle = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 60) || 'New chat';
+
+export async function createChat(db: DB, title = 'New chat'): Promise<ChatInfo> {
+  const [r] = await db.insert(chats).values({ id: uid(), title: chatTitle(title) }).returning();
+  return toChatInfo(r);
+}
+
+export async function renameChat(db: DB, id: string, title: string): Promise<ChatInfo | null> {
+  const [r] = await db.update(chats).set({ title: chatTitle(title), updatedAt: sql`now()` }).where(eq(chats.id, id)).returning();
+  return r ? toChatInfo(r) : null;
+}
+
+/** Deletes a chat and its messages; other devices notice through settings.chat_cleared_at. */
+export async function deleteChat(db: DB, id: string) {
+  await ensureSettings(db);
+  await db.delete(chatMessages).where(eq(chatMessages.chatId, id));
+  await db.delete(chats).where(eq(chats.id, id));
+  await db.update(settings).set({ chatClearedAt: sql`now()` }).where(eq(settings.id, 1));
+}
+
+/** The latest messages of one chat, oldest first. */
+export async function listChat(db: DB, chatId: string, limit = CHAT_LIMIT): Promise<ChatMessage[]> {
+  const rows = await db.select().from(chatMessages).where(eq(chatMessages.chatId, chatId)).orderBy(desc(chatMessages.id)).limit(limit);
   return rows.reverse().map(toChat);
 }
 
-export async function addChat(db: DB, role: 'user' | 'assistant', content: string, addedCount = 0, actions = ''): Promise<ChatMessage> {
-  const [r] = await db.insert(chatMessages).values({ role, content, addedCount, actions: actions.slice(0, 1000) }).returning();
+export async function addChat(db: DB, chatId: string, role: 'user' | 'assistant', content: string, addedCount = 0, actions = ''): Promise<ChatMessage> {
+  const [r] = await db.insert(chatMessages).values({ chatId, role, content, addedCount, actions: actions.slice(0, 1000) }).returning();
+  await db.update(chats).set({ updatedAt: sql`now()` }).where(eq(chats.id, chatId));
   return toChat(r);
-}
-
-export async function clearChat(db: DB) {
-  await ensureSettings(db);
-  await db.delete(chatMessages);
-  await db
-    .update(settings)
-    .set({ chatClearedAt: sql`now()`, syncedAt: sql`now()` })
-    .where(eq(settings.id, 1));
 }
 
 // ---------------------------------------------------------------- layout
@@ -404,8 +432,8 @@ export async function getState(db: DB): Promise<DeskState> {
   const entries = await liveEntries(db);
   const nts = await liveNotes(db);
   const als = await liveAlarms(db);
-  const [st, chat, layout] = [await getSettings(db), await listChat(db), await getLayout(db)];
-  return { items: its, entries, notes: nts, alarms: als, settings: st, chat, layout, cursor: cursor.toISOString() };
+  const [st, chatList, layout] = [await getSettings(db), await listChats(db), await getLayout(db)];
+  return { items: its, entries, notes: nts, alarms: als, settings: st, chats: chatList, layout, cursor: cursor.toISOString() };
 }
 
 /** Everything that changed since `since` — including deletions, so other devices drop them too. */
@@ -420,15 +448,16 @@ export async function getDelta(db: DB, since: Date): Promise<DeskDelta> {
     .select()
     .from(settings)
     .where(and(eq(settings.id, 1), gt(settings.syncedAt, lower)));
-  const newMsg = await db.select({ id: chatMessages.id }).from(chatMessages).where(gt(chatMessages.createdAt, lower)).limit(1);
-  const chatChanged = newMsg.length > 0 || !!(s?.chatClearedAt && s.chatClearedAt > lower);
+  const touched = await db.select({ id: chats.id }).from(chats).where(gt(chats.updatedAt, lower)).limit(1);
+  const [cleared] = await db.select({ at: settings.chatClearedAt }).from(settings).where(eq(settings.id, 1));
+  const chatsChanged = touched.length > 0 || !!(cleared?.at && cleared.at > lower);
   return {
     items: changed.map(toItem),
     entries: changedEntries.map(toEntry),
     notes: changedNotes.map(toNote),
     alarms: changedAlarms.map(toAlarm),
     settings: s ? toSettings(s) : null,
-    chat: chatChanged ? await listChat(db) : null,
+    chats: chatsChanged ? await listChats(db) : null,
     cursor: cursor.toISOString(),
   };
 }
@@ -472,6 +501,7 @@ export async function exportAll(db: DB): Promise<Backup> {
     alarms: (await db.select().from(alarms).orderBy(asc(alarms.at))).map(toAlarm),
     settings: { p1: st.p1, p2: st.p2, theme: st.theme, sound: st.sound },
     chat,
+    chats: await listChats(db),
     layout: await getLayout(db),
     saved: (await db.select().from(savedArticles).orderBy(asc(savedArticles.savedAt))).map((r) => toSaved(r, true)),
   };
@@ -547,13 +577,26 @@ export async function importBackup(db: DB, raw: unknown): Promise<{ items: numbe
     if (patch.success) await patchSettings(db, patch.data);
   }
 
+  const chatsIn = (raw as { chats?: unknown }).chats;
+  if (Array.isArray(chatsIn)) {
+    for (const c of chatsIn as Partial<ChatInfo>[]) {
+      if (!c || typeof c.id !== 'string' || !ID_RE.test(c.id)) continue;
+      const at = c.updatedAt && !Number.isNaN(Date.parse(c.updatedAt)) ? new Date(c.updatedAt) : now;
+      await db.insert(chats).values({ id: c.id, title: chatTitle(String(c.title ?? '')), updatedAt: at }).onConflictDoNothing();
+    }
+  }
   if (Array.isArray(data.chat)) {
     const have = new Set((await db.select().from(chatMessages)).map((m) => m.createdAt.toISOString() + m.role + m.content));
+    const known = new Set((await db.select({ id: chats.id }).from(chats)).map((c) => c.id));
+    // Messages from older backups (no chat) go into one "Imported chat".
+    let orphanChat: string | null = null;
     for (const m of data.chat as Partial<ChatMessage>[]) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
       const at = m.createdAt && !Number.isNaN(Date.parse(m.createdAt)) ? new Date(m.createdAt) : now;
       if (have.has(at.toISOString() + m.role + m.content)) continue;
-      await db.insert(chatMessages).values({ role: m.role, content: m.content.slice(0, 20000), addedCount: Math.max(0, Number(m.addedCount) || 0), createdAt: at });
+      let chatId = typeof m.chatId === 'string' && known.has(m.chatId) ? m.chatId : null;
+      if (!chatId) chatId = orphanChat ??= (await createChat(db, 'Imported chat')).id;
+      await db.insert(chatMessages).values({ chatId, role: m.role, content: m.content.slice(0, 20000), addedCount: Math.max(0, Number(m.addedCount) || 0), actions: String(m.actions ?? '').slice(0, 1000), createdAt: at });
     }
   }
 

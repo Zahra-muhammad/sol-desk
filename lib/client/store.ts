@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { TODAY, iso } from '@/lib/shared/dates';
-import { DEFAULT_SETTINGS, type Alarm, type ChatMessage, type Item, type Note, type ProjectKey, type SavedWinKey, type Settings, type TimeEntry } from '@/lib/shared/types';
+import { DEFAULT_SETTINGS, type Alarm, type ChatInfo, type ChatMessage, type Item, type Note, type ProjectKey, type SavedWinKey, type Settings, type TimeEntry } from '@/lib/shared/types';
 import type { YearActivity } from '@/lib/shared/activity';
 import type { Collection, SaveStatus } from './sync';
 
@@ -34,6 +34,9 @@ export interface DeskStore {
   /** Alarms & countdowns (alarms.app). */
   alarms: Record<string, Alarm>;
   settings: Settings;
+  /** planner.chat: every chat (most recent first), the open one (null = a new chat not started yet), and its messages. */
+  chats: ChatInfo[];
+  chatId: string | null;
   chat: ChatMessage[];
   live: ChatLive | null;
   chatBusy: boolean;
@@ -88,6 +91,8 @@ export const initialDesk = (): DeskStore => ({
   notes: {},
   alarms: {},
   settings: DEFAULT_SETTINGS,
+  chats: [],
+  chatId: null,
   chat: [],
   live: null,
   chatBusy: false,

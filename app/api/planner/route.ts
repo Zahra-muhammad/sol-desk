@@ -3,7 +3,7 @@ import { validTimeZone } from '@/lib/shared/alarm';
 import { handle, json, requireSession } from '@/lib/server/http';
 import { DEFAULT_MODEL, SYSTEM_PROMPT, TIME_ZONE, contextBlock, fallbackParams, plannerWindow } from '@/lib/server/planner';
 import { TOOLS, runTool, type ToolOutcome } from '@/lib/server/plannerTools';
-import { addChat, getSettings, listChat, liveAlarms, liveEntries, liveNotes, plannerItems } from '@/lib/server/repo';
+import { addChat, chatTitle, createChat, getChatInfo, getSettings, listChat, liveAlarms, liveEntries, liveNotes, plannerItems, renameChat } from '@/lib/server/repo';
 import { PlannerIn } from '@/lib/server/validate';
 
 export const dynamic = 'force-dynamic';
@@ -28,7 +28,7 @@ function friendly(err: unknown, model: string): string {
  *   {type:'changed', items?, entries?, notes?, alarms?, settings?}
  *                                       records the planner just changed (the desk updates live)
  *   {type:'ui', action, window?}        open/close a window, show desktop, lock
- *   {type:'done', user, assistant}      the saved chat messages
+ *   {type:'done', user, assistant, chat}  the saved chat messages and their chat
  *   {type:'error', error}
  */
 export const POST = handle(async (req: Request) => {
@@ -47,7 +47,9 @@ export const POST = handle(async (req: Request) => {
   const w = plannerWindow(new Date(), tz);
   const settings = await getSettings(db);
   const items = await plannerItems(db, w.day, w.from, w.to);
-  const history = await listChat(db, 12);
+  // Each chat keeps its own history; a message without a known chat starts a new one named after it.
+  const known = body.data.chatId ? await getChatInfo(db, body.data.chatId) : null;
+  const history = known ? await listChat(db, known.id, 12) : [];
   const entries = await liveEntries(db, 7);
   const notebook = (await liveNotes(db)).slice(0, 10);
   const alarmList = await liveAlarms(db);
@@ -90,9 +92,12 @@ export const POST = handle(async (req: Request) => {
         did.push(...(o.did ?? []));
       };
       const save = async (content: string) => {
-        const u = await addChat(db, 'user', message);
-        const asst = await addChat(db, 'assistant', content, added, did.join(' · '));
-        send({ type: 'done', user: u, assistant: asst });
+        // The chat is only created (or named) once there is something to keep in it.
+        let chat = known ?? (await createChat(db, message));
+        if (chat.title === 'New chat') chat = (await renameChat(db, chat.id, chatTitle(message))) ?? chat;
+        const u = await addChat(db, chat.id, 'user', message);
+        const asst = await addChat(db, chat.id, 'assistant', content, added, did.join(' · '));
+        send({ type: 'done', user: u, assistant: asst, chat: (await getChatInfo(db, chat.id)) ?? chat });
       };
 
       try {

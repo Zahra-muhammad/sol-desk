@@ -31,10 +31,10 @@ describe('today.md footer', () => {
         if (String(url).startsWith('/api/sync') && init?.method === 'POST') {
           return new Response(JSON.stringify({ items: body.items ?? [], entries: body.entries ?? [], notes: body.notes ?? [], settings: DEFAULT_SETTINGS }), { status: 200 });
         }
-        return new Response(JSON.stringify({ items: [], entries: [], notes: [], settings: null, chat: null, cursor: new Date().toISOString() }), { status: 200 });
+        return new Response(JSON.stringify({ items: [], entries: [], notes: [], settings: null, chats: null, cursor: new Date().toISOString() }), { status: 200 });
       }),
     );
-    loadState({ items: [], entries: [], notes: [], alarms: [], settings: DEFAULT_SETTINGS, chat: [], layout: [], cursor: new Date().toISOString() }, false);
+    loadState({ items: [], entries: [], notes: [], alarms: [], settings: DEFAULT_SETTINGS, chats: [], layout: [], cursor: new Date().toISOString() }, false);
   });
 
   afterEach(() => {

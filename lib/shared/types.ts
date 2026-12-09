@@ -53,8 +53,18 @@ export interface SettingsPatch {
   sound?: boolean;
 }
 
+/** One planner conversation. */
+export interface ChatInfo {
+  id: string;
+  title: string;
+  createdAt: string;
+  /** Time of the latest message. */
+  updatedAt: string;
+}
+
 export interface ChatMessage {
   id: number;
+  chatId: string | null;
   role: 'user' | 'assistant';
   content: string;
   addedCount: number;
@@ -143,7 +153,8 @@ export interface DeskState {
   notes: Note[];
   alarms: Alarm[];
   settings: Settings;
-  chat: ChatMessage[];
+  /** Planner chats, most recent first (messages are fetched per chat). */
+  chats: ChatInfo[];
   layout: WinLayout[];
   /** Server clock; pass back as `since` to get only what changed. */
   cursor: string;
@@ -157,8 +168,8 @@ export interface DeskDelta {
   notes: Note[];
   alarms: Alarm[];
   settings: Settings | null;
-  /** Full recent chat, only when it changed. */
-  chat: ChatMessage[] | null;
+  /** The full chat list, only when a chat was added, written to, renamed or deleted. */
+  chats: ChatInfo[] | null;
   cursor: string;
 }
 
@@ -190,6 +201,7 @@ export interface Backup {
   alarms: Alarm[];
   settings: Omit<Settings, 'updatedAt'>;
   chat: ChatMessage[];
+  chats?: ChatInfo[];
   layout: WinLayout[];
   /** Articles saved in feed.app, with their cleaned HTML. */
   saved?: SavedArticle[];

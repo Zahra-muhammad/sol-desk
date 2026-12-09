@@ -1,8 +1,8 @@
 'use client';
 
-import type { Alarm, ChatMessage, Item, Note, Settings, TimeEntry } from '@/lib/shared/types';
-import { closeWin, lockNow, openWin, receiveRecords, receiveSettings, showDesktop, toast } from './actions';
-import { post } from './api';
+import type { Alarm, ChatInfo, ChatMessage, Item, Note, Settings, TimeEntry } from '@/lib/shared/types';
+import { closeWin, loadChatMessages, lockNow, openWin, receiveRecords, receiveSettings, rememberChat, showDesktop, toast } from './actions';
+import { call } from './api';
 import { snd } from './sound';
 import { S, setDesk, type WinKey } from './store';
 
@@ -12,7 +12,7 @@ type PlannerEvent =
   | ({ type: 'changed' } & Changed)
   | { type: 'added'; items: Item[] }
   | { type: 'ui'; action: 'open' | 'close' | 'desktop' | 'lock'; window?: WinKey }
-  | { type: 'done'; user: ChatMessage; assistant: ChatMessage }
+  | { type: 'done'; user: ChatMessage; assistant: ChatMessage; chat: ChatInfo }
   | { type: 'error'; error: string };
 
 const timeZone = () => {
@@ -40,7 +40,7 @@ export async function ask(q: string) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ message: q, tz: timeZone() }),
+      body: JSON.stringify({ message: q, tz: timeZone(), chatId: S().chatId ?? undefined }),
     });
     if (res.status === 401) {
       fail('Your desk locked. Unlock it and ask again.');
@@ -74,7 +74,13 @@ export async function ask(q: string) {
         else if (ev.action === 'lock') setTimeout(() => lockNow('enter'), 1200);
       } else if (ev.type === 'done') {
         finished = true;
-        setDesk((s) => ({ chat: [...s.chat, ev.user, ev.assistant].slice(-60), live: null }));
+        rememberChat(ev.chat.id);
+        setDesk((s) => ({
+          chatId: ev.chat.id,
+          chats: [ev.chat, ...s.chats.filter((c) => c.id !== ev.chat.id)],
+          chat: (s.chatId === ev.chat.id ? [...s.chat, ev.user, ev.assistant] : [ev.user, ev.assistant]).slice(-60),
+          live: null,
+        }));
         snd('msg');
       } else if (ev.type === 'error') {
         finished = true;
@@ -115,13 +121,61 @@ export async function ask(q: string) {
   }
 }
 
-export async function clearChat() {
-  const before = S();
-  setDesk({ chat: [], live: null });
+// ---------------------------------------------------------------- chats
+
+const focusInput = () => setTimeout(() => (document.querySelector('#w-chat .cin input') as HTMLInputElement | null)?.focus(), 30);
+
+/** Start a fresh chat. It's saved (and named after the first message) when you send something. */
+export function newChat() {
+  if (S().chatBusy) return;
+  rememberChat(null);
+  setDesk({ chatId: null, chat: [], live: null });
+  openWin('chat');
+  snd('click');
+  focusInput();
+}
+
+export function openChat(id: string) {
+  if (S().chatBusy || S().chatId === id) return;
+  rememberChat(id);
+  setDesk({ chatId: id, chat: [], live: null });
+  snd('tick');
+  void loadChatMessages(id);
+}
+
+export async function renameChat() {
+  const s = S();
+  const c = s.chats.find((x) => x.id === s.chatId);
+  if (!c) return;
+  const title = window.prompt('Name this chat', c.title)?.trim();
+  if (!title || title === c.title) return;
+  setDesk({ chats: s.chats.map((x) => (x.id === c.id ? { ...x, title } : x)) });
+  const r = await call<{ chat: ChatInfo }>('/api/chats', { method: 'PATCH', body: JSON.stringify({ id: c.id, title }) });
+  if (r.ok) setDesk((st) => ({ chats: st.chats.map((x) => (x.id === c.id ? r.data.chat : x)) }));
+  else {
+    setDesk((st) => ({ chats: st.chats.map((x) => (x.id === c.id ? c : x)) }));
+    toast('Couldn’t rename the chat — check your connection');
+  }
+}
+
+export async function deleteChat() {
+  const s = S();
+  const c = s.chats.find((x) => x.id === s.chatId);
+  if (!c || s.chatBusy) {
+    // A new chat that was never sent has nothing to delete.
+    if (!c) newChat();
+    return;
+  }
+  if (!window.confirm(`Delete the chat “${c.title}”? Its messages are removed for good.`)) return;
+  const rest = s.chats.filter((x) => x.id !== c.id);
+  const next = rest[0]?.id ?? null;
+  rememberChat(next);
+  setDesk({ chats: rest, chatId: next, chat: [], live: null });
   snd('del');
-  const r = await post('/api/chat/clear');
+  if (next) void loadChatMessages(next);
+  const r = await call(`/api/chats?id=${encodeURIComponent(c.id)}`, { method: 'DELETE' });
   if (!r.ok) {
-    setDesk({ chat: before.chat });
-    toast('Couldn’t clear the chat — check your connection');
+    setDesk((st) => ({ chats: [c, ...st.chats.filter((x) => x.id !== c.id)] }));
+    toast('Couldn’t delete the chat — check your connection');
   }
 }
