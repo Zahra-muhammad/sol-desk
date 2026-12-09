@@ -1,4 +1,4 @@
-import type { Alarm, DeskDelta, Item, Note, PushBody, PushResult, SettingsPatch, TimeEntry, WinLayout } from '@/lib/shared/types';
+import type { Alarm, DeskDelta, Item, Note, Project, PushBody, PushResult, SettingsPatch, TimeEntry, WinLayout } from '@/lib/shared/types';
 
 export type SaveStatus = 'saved' | 'saving' | 'error';
 
@@ -10,13 +10,14 @@ export type Result<T> =
 export type Synced = { id: string; updatedAt: string; deletedAt: string | null };
 
 /** The synced collections, keyed the same way in the outbox, push body and delta. */
-export const COLLECTIONS = ['items', 'entries', 'notes', 'alarms'] as const;
+export const COLLECTIONS = ['items', 'entries', 'notes', 'alarms', 'projects'] as const;
 export type Collection = (typeof COLLECTIONS)[number];
 export interface CollectionTypes {
   items: Item;
   entries: TimeEntry;
   notes: Note;
   alarms: Alarm;
+  projects: Project;
 }
 
 /** Changes that haven't reached the server yet. Coalesced: one entry per record / setting / window. */
@@ -25,11 +26,12 @@ export interface Outbox {
   entries: Record<string, TimeEntry>;
   notes: Record<string, Note>;
   alarms: Record<string, Alarm>;
+  projects: Record<string, Project>;
   settings: SettingsPatch;
   layout: Record<string, WinLayout>;
 }
 
-export const emptyOutbox = (): Outbox => ({ items: {}, entries: {}, notes: {}, alarms: {}, settings: {}, layout: {} });
+export const emptyOutbox = (): Outbox => ({ items: {}, entries: {}, notes: {}, alarms: {}, projects: {}, settings: {}, layout: {} });
 
 export interface OutboxStore {
   load(): Promise<Outbox | null>;
@@ -57,6 +59,7 @@ export interface Pending {
   entries: Set<string>;
   notes: Set<string>;
   alarms: Set<string>;
+  projects: Set<string>;
   settings: Set<string>;
 }
 
@@ -129,6 +132,7 @@ export class SyncEngine {
       entries: new Set(Object.keys(this.ob.entries)),
       notes: new Set(Object.keys(this.ob.notes)),
       alarms: new Set(Object.keys(this.ob.alarms)),
+      projects: new Set(Object.keys(this.ob.projects)),
       settings: new Set(Object.keys(this.ob.settings)),
     };
   }
@@ -139,6 +143,7 @@ export class SyncEngine {
       entries: { ...this.ob.entries },
       notes: { ...this.ob.notes },
       alarms: { ...this.ob.alarms },
+      projects: { ...this.ob.projects },
       settings: { ...this.ob.settings },
       layout: { ...this.ob.layout },
     };

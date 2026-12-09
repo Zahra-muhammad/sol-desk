@@ -1,5 +1,6 @@
 export type ItemType = 'task' | 'event' | 'meeting';
-export type ProjectKey = 'p1' | 'p2';
+/** A project folder's id: 'p1' and 'p2' for the original two, 'p' + a random id for ones made later. */
+export type ProjectKey = string;
 
 /** One to-do, event or meeting. Dates are local calendar days (YYYY-MM-DD). */
 export interface Item {
@@ -28,16 +29,23 @@ export interface Item {
   deletedAt: string | null;
 }
 
-export interface ProjectSettings {
+/** A project folder on the desk. Syncs like items (newest edit wins, soft delete). */
+export interface Project {
+  id: ProjectKey;
   name: string;
   notes: string;
+  /** #rrggbb — the folder, its chips and its calendar dots. */
+  color: string;
+  /** Order on the desk and in lists (lowest first). */
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
 }
 
 export type Theme = 'dark' | 'light';
 
 export interface Settings {
-  p1: ProjectSettings;
-  p2: ProjectSettings;
   theme: Theme;
   sound: boolean;
   updatedAt: string;
@@ -45,10 +53,6 @@ export interface Settings {
 
 /** Only the fields that changed. Sent to the server as-is. */
 export interface SettingsPatch {
-  p1Name?: string;
-  p1Notes?: string;
-  p2Name?: string;
-  p2Notes?: string;
   theme?: Theme;
   sound?: boolean;
 }
@@ -131,8 +135,10 @@ export interface SavedArticle extends FeedItem {
   html?: string;
 }
 
-export const WINDOW_KEYS = ['today', 'calendar', 'meetings', 'todo', 'p1', 'p2', 'future', 'chat', 'timer', 'notes', 'alarms', 'activity', 'feed'] as const;
-export type SavedWinKey = (typeof WINDOW_KEYS)[number];
+/** The built-in windows. Project folders are windows too, keyed by their project id. */
+export const WINDOW_KEYS = ['today', 'calendar', 'meetings', 'todo', 'future', 'chat', 'timer', 'notes', 'alarms', 'activity', 'feed'] as const;
+export type AppWinKey = (typeof WINDOW_KEYS)[number];
+export type SavedWinKey = AppWinKey | ProjectKey;
 
 export interface WinLayout {
   key: SavedWinKey;
@@ -152,6 +158,7 @@ export interface DeskState {
   entries: TimeEntry[];
   notes: Note[];
   alarms: Alarm[];
+  projects: Project[];
   settings: Settings;
   /** Planner chats, most recent first (messages are fetched per chat). */
   chats: ChatInfo[];
@@ -167,6 +174,7 @@ export interface DeskDelta {
   entries: TimeEntry[];
   notes: Note[];
   alarms: Alarm[];
+  projects: Project[];
   settings: Settings | null;
   /** The full chat list, only when a chat was added, written to, renamed or deleted. */
   chats: ChatInfo[] | null;
@@ -178,6 +186,7 @@ export interface PushBody {
   entries?: TimeEntry[];
   notes?: Note[];
   alarms?: Alarm[];
+  projects?: Project[];
   settings?: SettingsPatch;
   layout?: WinLayout[];
 }
@@ -188,6 +197,7 @@ export interface PushResult {
   entries: TimeEntry[];
   notes: Note[];
   alarms: Alarm[];
+  projects: Project[];
   settings: Settings;
 }
 
@@ -199,6 +209,8 @@ export interface Backup {
   entries: TimeEntry[];
   notes: Note[];
   alarms: Alarm[];
+  projects?: Project[];
+  /** Older backups also have p1/p2 ({name, notes}) in here; they import as the first two folders. */
   settings: Omit<Settings, 'updatedAt'>;
   chat: ChatMessage[];
   chats?: ChatInfo[];
@@ -208,8 +220,6 @@ export interface Backup {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  p1: { name: 'project one', notes: '' },
-  p2: { name: 'project two', notes: '' },
   theme: 'dark',
   sound: true,
   updatedAt: new Date(0).toISOString(),

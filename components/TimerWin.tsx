@@ -4,12 +4,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { continueEntry, deleteEntry, startTimer, stopTimer, updateRunning } from '@/lib/client/actions';
 import { ask } from '@/lib/client/chat';
 import { debounced, flushDebounced } from '@/lib/client/debounce';
-import { useNow } from '@/lib/client/hooks';
-import { snd } from '@/lib/client/sound';
-import { pname, setDesk, useDesk } from '@/lib/client/store';
-import { TODAY, pad } from '@/lib/shared/dates';
+import { useNow, useProjects } from '@/lib/client/hooks';
+import { setDesk, useDesk } from '@/lib/client/store';
+import { TODAY, iso, pad } from '@/lib/shared/dates';
 import { entryMs, fmtClock, fmtDur, running, startedOn, totals, weekStart } from '@/lib/shared/time';
 import type { ProjectKey, TimeEntry } from '@/lib/shared/types';
+import { ProjectChip, ProjectPicker } from './Projects';
 
 const hm = (isoTs: string) => {
   const d = new Date(isoTs);
@@ -39,13 +39,12 @@ function Clock() {
 
 function EntryRow({ e }: { e: TimeEntry }) {
   useNow(e.endedAt ? 3600e3 : 30e3);
-  const settings = useDesk((s) => s.settings);
   const label = e.label || 'No label';
   return (
-    <div className="row te">
+    <div className="row te" data-date={iso(new Date(e.startedAt))} data-project={e.project ?? undefined}>
       <span className="tm">{hm(e.startedAt)}</span>
       <span className="ti">{label}</span>
-      {e.project && <span className={`pj ${e.project}`}>{pname(settings, e.project)}</span>}
+      <ProjectChip id={e.project} />
       <span className="due">{e.endedAt ? fmtDur(entryMs(e)) : 'running'}</span>
       <button type="button" className="rb" title="Continue" aria-label={`Continue “${label}”`} onClick={() => continueEntry(e.id)}>
         <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -65,7 +64,7 @@ function EntryRow({ e }: { e: TimeEntry }) {
 export function TimerWin() {
   useNow(30e3);
   const all = useEntries();
-  const settings = useDesk((s) => s.settings);
+  const projectList = useProjects();
   const items = useDesk((s) => s.items);
   const draftLabel = useDesk((s) => s.timerLabel);
   const draftProject = useDesk((s) => s.timerProject);
@@ -78,22 +77,17 @@ export function TimerWin() {
     if (!focused.current) setText(r ? r.label : draftLabel);
   }, [r?.id, r?.label, draftLabel]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const project: '' | ProjectKey = r ? (r.project ?? '') : draftProject;
+  const known = new Set(projectList.map((p) => p.id));
+  const project: '' | ProjectKey = r ? (r.project && known.has(r.project) ? r.project : '') : known.has(draftProject) ? draftProject : '';
   const today = startedOn(all, TODAY());
   const tDay = totals(all, startOfToday());
-  const tWeek = totals(all, weekStart());
+  const tWeek = totals(all, weekStart(), Date.now(), known);
   const suggestions = useMemo(
     () => [...new Set(Object.values(items).filter((x) => x.type === 'task' && !x.done).map((x) => x.title))].slice(0, 40),
     [items],
   );
-  const projects: ['' | ProjectKey, string][] = [
-    ['', 'No project'],
-    ['p1', settings.p1.name],
-    ['p2', settings.p2.name],
-  ];
   const weekRows: [ProjectKey | 'none', string, string][] = [
-    ['p1', settings.p1.name, 'var(--p1)'],
-    ['p2', settings.p2.name, 'var(--p2)'],
+    ...projectList.map((p) => [p.id, p.name, p.color] as [string, string, string]),
     ['none', 'No project', 'var(--faint)'],
   ];
 
@@ -150,23 +144,14 @@ export function TimerWin() {
         ))}
       </datalist>
       <div className="bar">
-        <div className="seg" role="group" aria-label="Project">
-          {projects.map(([k, v]) => (
-            <button
-              key={k || 'none'}
-              type="button"
-              className={project === k ? 'on' : ''}
-              aria-pressed={project === k}
-              onClick={() => {
-                if (r) updateRunning({ project: k || null });
-                else setDesk({ timerProject: k });
-                snd('tick');
-              }}
-            >
-              {v}
-            </button>
-          ))}
-        </div>
+        <ProjectPicker
+          none="No project"
+          value={project}
+          onChange={(k) => {
+            if (r) updateRunning({ project: k || null });
+            else setDesk({ timerProject: k });
+          }}
+        />
       </div>
 
       <div className="hd">

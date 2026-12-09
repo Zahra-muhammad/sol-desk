@@ -34,7 +34,7 @@ describe('today.md footer', () => {
         return new Response(JSON.stringify({ items: [], entries: [], notes: [], settings: null, chats: null, cursor: new Date().toISOString() }), { status: 200 });
       }),
     );
-    loadState({ items: [], entries: [], notes: [], alarms: [], settings: DEFAULT_SETTINGS, chats: [], layout: [], cursor: new Date().toISOString() }, false);
+    loadState({ items: [], entries: [], notes: [], alarms: [], projects: [], settings: DEFAULT_SETTINGS, chats: [], layout: [], cursor: new Date().toISOString() }, false);
   });
 
   afterEach(() => {

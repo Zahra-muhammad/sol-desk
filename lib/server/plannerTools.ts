@@ -4,12 +4,13 @@ import { z } from 'zod';
 import { zonedToUtc } from '@/lib/shared/alarm';
 import { shiftDay, zonedParts } from '@/lib/shared/dates';
 import { uid } from '@/lib/shared/ids';
+import { MAX_PROJECTS, findProject, newProjectId, nextColor, nextPosition, toHex } from '@/lib/shared/projects';
 import { fmtDur } from '@/lib/shared/time';
-import { WINDOW_KEYS, type Alarm, type Item, type Note, type Settings, type SettingsPatch, type TimeEntry } from '@/lib/shared/types';
+import { WINDOW_KEYS, type Alarm, type Item, type Note, type Project, type Settings, type SettingsPatch, type TimeEntry } from '@/lib/shared/types';
 import type { DB } from './db/client';
 import { alarms, items, notes, timeEntries } from './db/schema';
 import { AddItemsIn, toolItemsToItems } from './planner';
-import { getSettings, patchSettings, pushAlarms, pushEntries, pushItems, pushNotes, toAlarm, toEntry, toItem, toNote } from './repo';
+import { liveProjects, patchSettings, pushAlarms, pushEntries, pushItems, pushNotes, pushProjects, toAlarm, toEntry, toItem, toNote } from './repo';
 
 export interface ToolCtx {
   db: DB;
@@ -22,7 +23,7 @@ export interface ToolCtx {
 export interface ToolOutcome {
   result: unknown;
   isError?: boolean;
-  changed?: { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; settings?: Settings };
+  changed?: { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; projects?: Project[]; settings?: Settings };
   ui?: { action: 'open' | 'close' | 'lock' | 'desktop'; window?: string }[];
   did?: string[];
   /** New calendar items (for "✓ Added n to your calendar"). */
@@ -45,7 +46,7 @@ const ITEM_FIELDS = {
   date: s('YYYY-MM-DD, or "" for no date (someday)'),
   time: s('HH:MM 24-hour, or "" for none. To-dos have no time.'),
   dur: { type: 'number', description: 'Length in minutes' },
-  project: { type: 'string', enum: ['p1', 'p2', ''], description: 'p1, p2 or "" for none' },
+  project: s('Project folder id from the planner data (e.g. "p1"), or "" for none'),
   notes: s('Notes (replaces existing notes)'),
 };
 
@@ -100,7 +101,7 @@ export const TOOLS = [
   tool(
     'start_timer',
     'Start tracking time (the time tracker / stopwatch in timer.app — it does not ring). Stops any timer already running.',
-    { label: s('What Sol is working on'), project: { type: 'string', enum: ['p1', 'p2', ''] } },
+    { label: s('What Sol is working on'), project: s('Project folder id, or "" for none') },
   ),
   tool('stop_timer', 'Stop the time tracker if it is running.', {}),
   tool('add_note', "Write a new page in Sol's notebook.", { title: s('Title'), body: s('The note text') }, ['title']),
@@ -112,27 +113,46 @@ export const TOOLS = [
   ),
   tool('delete_notes', 'Delete notebook pages by id. Only when Sol clearly asks.', { ids: { type: 'array', items: { type: 'string' }, maxItems: 50 } }, ['ids']),
   tool(
-    'update_settings',
-    'Rename a project, replace its notes, switch light/dark theme, or turn sound on/off.',
+    'add_project',
+    'Make a new project folder on the desk ("make another project folder", "add a folder for my portfolio"). It appears as a folder icon and opens as its own window.',
     {
-      p1_name: s('New name for project p1'),
-      p2_name: s('New name for project p2'),
-      p1_notes: s('Replace project p1 notes'),
-      p2_notes: s('Replace project p2 notes'),
-      theme: { type: 'string', enum: ['dark', 'light'] },
-      sound: { type: 'boolean' },
+      name: s('Folder name'),
+      color: s('Optional colour: #rrggbb or a colour name like "blue". Defaults to the next unused desk colour.'),
+      notes: s('Optional notes for the folder'),
     },
+    ['name'],
   ),
+  tool(
+    'update_project',
+    'Rename a project folder, change its colour, replace or append to its notes, or move it in the order (position 0 = first).',
+    {
+      id: s('Project folder id from the planner data'),
+      name: s('New name'),
+      color: s('#rrggbb or a colour name'),
+      notes: s('New notes (replaces them)'),
+      append_notes: s('Text to add to the end of the notes'),
+      position: { type: 'number', description: 'New place in the order, 0 = first' },
+    },
+    ['id'],
+  ),
+  tool(
+    'delete_project',
+    'Delete a project folder. Its to-dos, events and tracked time stay, with no project. Only when Sol clearly asks.',
+    { id: s('Project folder id') },
+    ['id'],
+  ),
+  tool('update_settings', 'Switch light/dark theme, or turn sound on/off.', {
+    theme: { type: 'string', enum: ['dark', 'light'] },
+    sound: { type: 'boolean' },
+  }),
   tool(
     'desk_action',
     'Do something on the desk screen: open or close a window, show the desktop, or lock the screen.',
     {
       action: { type: 'string', enum: ['open', 'close', 'show_desktop', 'lock'] },
-      window: {
-        type: 'string',
-        enum: [...WINDOW_KEYS],
-        description: 'today, calendar, meetings, todo, p1, p2 (project folders), future, chat, timer (time tracker), notes (notebook), alarms',
-      },
+      window: s(
+        'A window: today, calendar, meetings, todo (to-do list), future, chat (this planner), timer (time tracker), notes (notebook), alarms, activity (activity graph), feed (Substack reader) — or a project folder id to open that folder',
+      ),
     },
     ['action'],
   ),
@@ -156,7 +176,7 @@ const In = {
           date: z.string().optional(),
           time: z.string().optional(),
           dur: z.number().min(0).max(100000).optional(),
-          project: z.enum(['p1', 'p2', '']).optional(),
+          project: z.string().max(80).optional(),
           notes: z.string().max(20000).optional(),
           append_notes: z.string().max(20000).optional(),
           done: z.boolean().optional(),
@@ -175,7 +195,7 @@ const In = {
     in_minutes: z.number().positive().max(60 * 24 * 60).optional(),
   }),
   cancel_alarms: ids,
-  start_timer: z.object({ label: z.string().max(300).optional(), project: z.enum(['p1', 'p2', '']).optional() }),
+  start_timer: z.object({ label: z.string().max(300).optional(), project: z.string().max(80).optional() }),
   stop_timer: z.object({}).passthrough(),
   add_note: z.object({ title: z.string().max(300), body: z.string().max(200000).optional() }),
   update_note: z.object({
@@ -185,15 +205,21 @@ const In = {
     append: z.string().max(200000).optional(),
   }),
   delete_notes: ids,
+  add_project: z.object({ name: z.string().max(200), color: z.string().max(40).optional(), notes: z.string().max(50000).optional() }),
+  update_project: z.object({
+    id: z.string().min(1).max(80),
+    name: z.string().max(200).optional(),
+    color: z.string().max(40).optional(),
+    notes: z.string().max(50000).optional(),
+    append_notes: z.string().max(50000).optional(),
+    position: z.number().min(0).max(1000).optional(),
+  }),
+  delete_project: z.object({ id: z.string().min(1).max(80) }),
   update_settings: z.object({
-    p1_name: z.string().max(80).optional(),
-    p2_name: z.string().max(80).optional(),
-    p1_notes: z.string().max(50000).optional(),
-    p2_notes: z.string().max(50000).optional(),
     theme: z.enum(['dark', 'light']).optional(),
     sound: z.boolean().optional(),
   }),
-  desk_action: z.object({ action: z.enum(['open', 'close', 'show_desktop', 'lock']), window: z.enum(WINDOW_KEYS).optional() }),
+  desk_action: z.object({ action: z.enum(['open', 'close', 'show_desktop', 'lock']), window: z.string().max(80).optional() }),
 };
 
 // ---------------------------------------------------------------- helpers
@@ -210,6 +236,9 @@ const whenIn = (d: Date, ctx: ToolCtx) => {
 const quote = (t: string) => `“${t.length > 40 ? t.slice(0, 39) + '…' : t}”`;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const fail = (msg: string): ToolOutcome => ({ result: { ok: false, error: msg }, isError: true });
+const folderName = (v: string) => v.replace(/\s+/g, ' ').trim().slice(0, 80);
+const unknownProject = (v: string, list: Project[]) =>
+  fail(`There is no project folder "${v}". Folders: ${list.map((p) => `${p.id} = "${p.name}"`).join(', ') || 'none'}. Use one of those ids, or "" for none.`);
 
 async function liveByIds<T>(db: DB, table: typeof items | typeof notes | typeof alarms, idList: string[], map: (r: never) => T): Promise<T[]> {
   const rows = await db
@@ -229,7 +258,10 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
     case 'add_items': {
       const p = AddItemsIn.safeParse(input);
       if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
-      const saved = await pushItems(db, toolItemsToItems(p.data, now));
+      const folders = await liveProjects(db);
+      const bad = p.data.items.find((x) => x.project && findProject(folders, x.project) === undefined);
+      if (bad) return unknownProject(bad.project!, folders);
+      const saved = await pushItems(db, toolItemsToItems(p.data, now, folders));
       return {
         result: { ok: true, added: saved.map((i) => ({ id: i.id, title: i.title, date: i.date, time: i.time })) },
         changed: { items: saved },
@@ -241,6 +273,9 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
     case 'update_items': {
       const p = In.update_items.safeParse(input);
       if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
+      const folders = await liveProjects(db);
+      const bad = p.data.items.find((x) => x.project && findProject(folders, x.project) === undefined);
+      if (bad) return unknownProject(bad.project!, folders);
       const cur = await liveByIds<Item>(db, items, p.data.items.map((x) => x.id), toItem);
       const byId = new Map(cur.map((x) => [x.id, x]));
       const missing = p.data.items.filter((x) => !byId.has(x.id)).map((x) => x.id);
@@ -254,7 +289,7 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
         if (u.date !== undefined) n.date = u.date === '' ? null : isDay(u.date) ? u.date : n.date;
         if (u.time !== undefined) n.time = u.time === '' ? null : HM.test(u.time) ? u.time : n.time;
         if (u.dur !== undefined) n.dur = Math.round(u.dur);
-        if (u.project !== undefined) n.project = u.project || null;
+        if (u.project !== undefined) n.project = findProject(folders, u.project)?.id ?? null;
         if (u.notes !== undefined) n.notes = u.notes;
         if (u.append_notes) n.notes = (n.notes ? n.notes.replace(/\s+$/, '') + '\n' : '') + u.append_notes;
         if (u.with !== undefined) n.with = u.with;
@@ -343,7 +378,10 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
       const p = In.start_timer.safeParse(input ?? {});
       if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
       const label = (p.data.label ?? '').trim();
-      const fresh: TimeEntry = { id: uid(), label, project: p.data.project || null, startedAt: t, endedAt: null, createdAt: t, updatedAt: t, deletedAt: null };
+      const folders = await liveProjects(db);
+      const project = p.data.project ? findProject(folders, p.data.project) : null;
+      if (project === undefined) return unknownProject(p.data.project!, folders);
+      const fresh: TimeEntry = { id: uid(), label, project: project?.id ?? null, startedAt: t, endedAt: null, createdAt: t, updatedAt: t, deletedAt: null };
       const saved = await pushEntries(db, [...stopped, fresh]);
       return { result: { ok: true, started: label || 'no label' }, changed: { entries: saved }, did: [`Timer started${label ? `: ${label}` : ''}`] };
     }
@@ -376,17 +414,87 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
       return { result: { ok: true, deleted: saved.length }, changed: { notes: saved }, did: saved.length ? [`Deleted ${plural(saved.length, 'note')}`] : [] };
     }
 
+    case 'add_project': {
+      const p = In.add_project.safeParse(input);
+      if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
+      const name = folderName(p.data.name);
+      if (!name) return fail('Give the folder a name.');
+      const folders = await liveProjects(db);
+      if (folders.length >= MAX_PROJECTS) return fail(`The desk already has ${folders.length} folders, the most it keeps. Delete one first.`);
+      const same = findProject(folders, name);
+      if (same) return fail(`There is already a folder called "${same.name}" (id ${same.id}).`);
+      const color = p.data.color ? toHex(p.data.color) : nextColor(folders);
+      if (!color) return fail(`"${p.data.color}" isn't a colour. Use #rrggbb or a simple colour name.`);
+      const [made] = await pushProjects(db, [
+        { id: newProjectId(), name, notes: p.data.notes ?? '', color, position: nextPosition(folders), createdAt: t, updatedAt: t, deletedAt: null },
+      ]);
+      return {
+        result: { ok: true, id: made.id, name: made.name, color: made.color },
+        changed: { projects: [made] },
+        ui: [{ action: 'open', window: made.id }],
+        did: [`Made a new project folder ${quote(made.name)}`],
+      };
+    }
+
+    case 'update_project': {
+      const p = In.update_project.safeParse(input);
+      if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
+      const folders = await liveProjects(db);
+      const cur = findProject(folders, p.data.id);
+      if (!cur) return unknownProject(p.data.id, folders);
+      const n: Project = { ...cur, updatedAt: stampAfter(now, cur.updatedAt) };
+      const did: string[] = [];
+      if (p.data.name !== undefined) {
+        const name = folderName(p.data.name);
+        if (!name) return fail('A folder needs a name.');
+        if (name !== cur.name) did.push(`Renamed ${quote(cur.name)} to ${quote(name)}`);
+        n.name = name;
+      }
+      if (p.data.color !== undefined) {
+        const c = toHex(p.data.color);
+        if (!c) return fail(`"${p.data.color}" isn't a colour. Use #rrggbb or a simple colour name.`);
+        n.color = c;
+        did.push(`Recoloured ${quote(n.name)}`);
+      }
+      if (p.data.notes !== undefined) n.notes = p.data.notes;
+      if (p.data.append_notes) n.notes = (n.notes ? n.notes.replace(/\s+$/, '') + '\n' : '') + p.data.append_notes;
+      if (p.data.notes !== undefined || p.data.append_notes) did.push(`Updated ${quote(n.name)} notes`);
+      const moved: Project[] = [];
+      if (p.data.position !== undefined) {
+        // Re-number every folder so the new order is exact.
+        const order = folders.filter((x) => x.id !== cur.id);
+        order.splice(Math.min(Math.round(p.data.position), order.length), 0, n);
+        order.forEach((x, i) => {
+          if (x.id === n.id) n.position = i;
+          else if (x.position !== i) moved.push({ ...x, position: i, updatedAt: stampAfter(now, x.updatedAt) });
+        });
+        did.push(`Moved ${quote(n.name)}`);
+      }
+      if (!did.length) return fail('Nothing to change.');
+      const saved = await pushProjects(db, [n, ...moved]);
+      return { result: { ok: true, id: n.id, name: n.name, color: n.color }, changed: { projects: saved }, did };
+    }
+
+    case 'delete_project': {
+      const p = In.delete_project.safeParse(input);
+      if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
+      const folders = await liveProjects(db);
+      const cur = findProject(folders, p.data.id);
+      if (!cur) return unknownProject(p.data.id, folders);
+      const saved = await pushProjects(db, [{ ...cur, deletedAt: t, updatedAt: stampAfter(now, cur.updatedAt) }]);
+      return {
+        result: { ok: true, deleted: cur.name, note: 'Its items and tracked time are kept, with no project.' },
+        changed: { projects: saved },
+        ui: [{ action: 'close', window: cur.id }],
+        did: [`Deleted the folder ${quote(cur.name)}`],
+      };
+    }
+
     case 'update_settings': {
       const p = In.update_settings.safeParse(input);
       if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
-      const before = await getSettings(db);
       const patch: SettingsPatch = {};
       const did: string[] = [];
-      const name = (v: string) => v.trim().slice(0, 80) || 'untitled';
-      if (p.data.p1_name !== undefined) (patch.p1Name = name(p.data.p1_name)), did.push(`Renamed ${quote(before.p1.name)} to ${quote(patch.p1Name)}`);
-      if (p.data.p2_name !== undefined) (patch.p2Name = name(p.data.p2_name)), did.push(`Renamed ${quote(before.p2.name)} to ${quote(patch.p2Name)}`);
-      if (p.data.p1_notes !== undefined) (patch.p1Notes = p.data.p1_notes), did.push(`Updated ${before.p1.name} notes`);
-      if (p.data.p2_notes !== undefined) (patch.p2Notes = p.data.p2_notes), did.push(`Updated ${before.p2.name} notes`);
       if (p.data.theme) (patch.theme = p.data.theme), did.push(`Switched to ${p.data.theme} theme`);
       if (p.data.sound !== undefined) (patch.sound = p.data.sound), did.push(`Sound ${p.data.sound ? 'on' : 'off'}`);
       if (!did.length) return fail('Nothing to change.');
@@ -397,10 +505,20 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
     case 'desk_action': {
       const p = In.desk_action.safeParse(input);
       if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
-      const { action, window } = p.data;
-      if ((action === 'open' || action === 'close') && !window) return fail('Say which window.');
+      const { action } = p.data;
+      let window = p.data.window;
+      let label = window;
+      if (action === 'open' || action === 'close') {
+        if (!window) return fail('Say which window.');
+        if (!(WINDOW_KEYS as readonly string[]).includes(window)) {
+          const folders = await liveProjects(db);
+          const f = findProject(folders, window);
+          if (!f) return fail(`There is no window "${window}". Use one of: ${WINDOW_KEYS.join(', ')}, or a project folder id (${folders.map((x) => x.id).join(', ') || 'none'}).`);
+          window = f.id;
+          label = f.name;
+        }
+      }
       const ui = action === 'show_desktop' ? ({ action: 'desktop' } as const) : action === 'lock' ? ({ action: 'lock' } as const) : { action, window };
-      const label = window === 'p1' || window === 'p2' ? (await getSettings(db))[window].name : window;
       const did = action === 'lock' ? 'Locked the screen' : action === 'show_desktop' ? 'Showed the desktop' : `${action === 'open' ? 'Opened' : 'Closed'} ${label}`;
       return { result: { ok: true }, ui: [ui], did: [did] };
     }

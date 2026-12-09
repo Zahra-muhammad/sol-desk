@@ -4,26 +4,29 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   closeWin,
   deleteItem,
+  deleteProject,
   editItem,
   newItem,
   openWin,
-  patchSettings,
   saveItem,
+  updateProject,
 } from '@/lib/client/actions';
 import { ask, deleteChat, newChat, openChat, renameChat } from '@/lib/client/chat';
-import { flushDebounced } from '@/lib/client/debounce';
-import { useNow } from '@/lib/client/hooks';
+import { debounced, flushDebounced } from '@/lib/client/debounce';
+import { useNow, useProjects } from '@/lib/client/hooks';
 import { md } from '@/lib/client/markdown';
 import { byTime, onDay, overdue, tasks } from '@/lib/client/selectors';
 import { snd } from '@/lib/client/sound';
-import { S, pname, setDesk, useDesk, type TodoFilter, type WinKey } from '@/lib/client/store';
+import { S, setDesk, useDesk, type TodoFilter, type WinKey } from '@/lib/client/store';
 import { DOW, MON, TODAY, addD, fmtD, iso, pad, parse } from '@/lib/shared/dates';
+import { isProjectKey } from '@/lib/shared/projects';
 import type { Item, ItemType, ProjectKey } from '@/lib/shared/types';
 import { AutoNote } from './AutoNote';
 import { ActivityFooter, ActivityWin } from './ActivityWin';
 import { AlarmsFooter, AlarmsWin } from './AlarmsWin';
 import { FeedFooter, FeedWin } from './FeedWin';
 import { Notebook, NotebookFooter } from './Notebook';
+import { ProjectChip, ProjectPicker } from './Projects';
 import { QuickAdd } from './QuickAdd';
 import { Row } from './Row';
 import { TimerFooter, TimerWin } from './TimerWin';
@@ -132,6 +135,7 @@ function AskLink({ q, children }: { q: string; children: React.ReactNode }) {
 
 export function Calendar() {
   const all = useItems();
+  const projects = useDesk((s) => s.projects);
   const calM = useDesk((s) => s.calM);
   const selDay = useDesk((s) => s.selDay);
   const first = parse(calM);
@@ -154,6 +158,8 @@ export function Calendar() {
         key={s}
         type="button"
         className={`dc ${d.getMonth() !== m ? 'out' : ''} ${s === t ? 'td' : ''} ${s === selDay ? 'sl' : ''}`}
+        data-date={s}
+        data-past={s < t || undefined}
         aria-label={label}
         aria-pressed={s === selDay}
         onClick={() => {
@@ -162,9 +168,10 @@ export function Calendar() {
         }}
       >
         <span className="n">{d.getDate()}</span>
-        {its.slice(0, 3).map((x) => (
-          <i key={x.id} className={x.type === 'task' ? x.project || '' : x.type} />
-        ))}
+        {its.slice(0, 3).map((x) => {
+          const pc = x.type === 'task' && x.project ? projects[x.project]?.color : undefined;
+          return <i key={x.id} className={x.type} data-project={x.project ?? undefined} style={pc ? { background: pc } : undefined} />;
+        })}
         {its.length > 3 && <em>+{its.length - 3}</em>}
       </button>,
     );
@@ -248,10 +255,9 @@ export function Calendar() {
 // ---------------------------------------------------------------- meetings.txt
 
 function MeetingCard({ x, past }: { x: Item; past: boolean }) {
-  const settings = useDesk((s) => s.settings);
   const details = [x.with && 'with ' + x.with, x.dur && x.dur + ' min', x.link].filter(Boolean).join(' · ');
   return (
-    <div className="mt">
+    <div className="mt" data-date={x.date ?? undefined} data-project={x.project ?? undefined}>
       <div className="when">
         {x.time || '—'}
         <small>{fmtD(x.date)}</small>
@@ -259,7 +265,7 @@ function MeetingCard({ x, past }: { x: Item; past: boolean }) {
       <div>
         <h5 onClick={() => editItem(x.id)}>
           <button type="button">{x.title}</button>{' '}
-          {x.project && <span className={`pj ${x.project}`}>{pname(settings, x.project)}</span>}
+          <ProjectChip id={x.project} />
         </h5>
         <p>{details || 'No details yet'}</p>
         <AutoNote
@@ -325,13 +331,14 @@ const TODO_FILTERS: [TodoFilter, string][] = [
 
 export function Todo() {
   const all = useItems();
-  const settings = useDesk((s) => s.settings);
+  const known = useDesk((s) => s.projects);
   const todoF = useDesk((s) => s.todoF);
   const todoP = useDesk((s) => s.todoP);
   const t = TODAY();
   const wk = iso(addD(new Date(), 7));
   let l = tasks(all);
-  if (todoP) l = l.filter((x) => x.project === todoP);
+  const filterP = todoP && known[todoP] ? todoP : '';
+  if (filterP) l = l.filter((x) => x.project === filterP);
   const F: Record<TodoFilter, (x: Item) => boolean> = {
     open: (x) => !x.done,
     today: (x) => !x.done && !!x.date && x.date <= t,
@@ -340,14 +347,9 @@ export function Todo() {
     done: (x) => x.done,
   };
   l = l.filter(F[todoF]).sort(byTime);
-  const projects: ['' | ProjectKey, string][] = [
-    ['', 'Any'],
-    ['p1', settings.p1.name],
-    ['p2', settings.p2.name],
-  ];
   return (
     <>
-      <QuickAdd kind="task" placeholder="New to-do… add a day like “fri” or #1 / #2" label="New to-do" />
+      <QuickAdd kind="task" placeholder="New to-do… add a day like “fri” or a folder like #1" label="New to-do" />
       <div className="bar">
         <div className="seg" role="group" aria-label="Show">
           {TODO_FILTERS.map(([k, v]) => (
@@ -365,22 +367,7 @@ export function Todo() {
             </button>
           ))}
         </div>
-        <div className="seg" role="group" aria-label="Project">
-          {projects.map(([k, v]) => (
-            <button
-              key={k || 'any'}
-              type="button"
-              className={todoP === k ? 'on' : ''}
-              aria-pressed={todoP === k}
-              onClick={() => {
-                setDesk({ todoP: k });
-                snd('tick');
-              }}
-            >
-              {v}
-            </button>
-          ))}
-        </div>
+        <ProjectPicker none="Any" value={filterP} onChange={(k) => setDesk({ todoP: k })} />
       </div>
       {l.length ? (
         l.map((x) => <Row key={x.id} x={x} showDate noTime />)
@@ -394,13 +381,13 @@ export function Todo() {
 // ---------------------------------------------------------------- <project>/
 
 function ProjectName({ p }: { p: ProjectKey }) {
-  const name = useDesk((s) => s.settings[p].name);
+  const name = useDesk((s) => s.projects[p]?.name ?? '');
   const [v, setV] = useState(name);
   const focused = useRef(false);
   useEffect(() => {
     if (!focused.current) setV(name);
   }, [name]);
-  const key = (p + 'Name') as 'p1Name' | 'p2Name';
+  const key = 'pname.' + p;
   return (
     <input
       className="pname"
@@ -410,13 +397,14 @@ function ProjectName({ p }: { p: ProjectKey }) {
       title="Click to rename"
       onFocus={() => (focused.current = true)}
       onChange={(e) => {
-        setV(e.target.value);
-        patchSettings({ [key]: e.target.value || 'untitled' }, true);
+        const next = e.target.value;
+        setV(next);
+        debounced(key, () => updateProject(p, { name: next }), 600);
       }}
       onBlur={() => {
         focused.current = false;
-        flushDebounced('settings.' + key);
-        setV(S().settings[p].name);
+        flushDebounced(key);
+        setV(S().projects[p]?.name ?? '');
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
@@ -425,22 +413,45 @@ function ProjectName({ p }: { p: ProjectKey }) {
   );
 }
 
+/** The folder's colour. Saved a moment after the picker stops moving, not on every step of a drag. */
+function ProjectColor({ p, color }: { p: ProjectKey; color: string }) {
+  const [v, setV] = useState(color);
+  useEffect(() => setV(color), [color]);
+  return (
+    <input
+      type="color"
+      className="pcolor"
+      value={v}
+      aria-label="Folder colour"
+      title="Folder colour"
+      onChange={(e) => {
+        const c = e.target.value;
+        setV(c);
+        debounced('pcolor.' + p, () => updateProject(p, { color: c }), 300);
+      }}
+    />
+  );
+}
+
 export function Project({ p }: { p: ProjectKey }) {
   const all = useItems();
-  const s = useDesk((st) => st.settings[p]);
+  const s = useDesk((st) => st.projects[p]);
   const t = TODAY();
+  if (!s) return <p className="empty">This folder was deleted.</p>;
   const l = all.filter((x) => x.project === p);
   const ts = tasks(l);
   const dn = ts.filter((x) => x.done).length;
   const pc = ts.length ? Math.round((dn / ts.length) * 100) : 0;
   const nextT = ts.filter((x) => !x.done).sort(byTime);
   const mts = l.filter((x) => x.type !== 'task' && (x.date ?? '') >= t).sort(byTime).slice(0, 5);
-  const notesKey = (p + 'Notes') as 'p1Notes' | 'p2Notes';
   return (
     <>
-      <ProjectName p={p} />
+      <div className="phead">
+        <ProjectName p={p} />
+        <ProjectColor p={p} color={s.color} />
+      </div>
       <div className="meter" role="progressbar" aria-label={`${s.name} progress`} aria-valuenow={pc} aria-valuemin={0} aria-valuemax={100}>
-        <i style={{ width: pc + '%', background: `var(--${p})` }} />
+        <i style={{ width: pc + '%', background: s.color }} />
       </div>
       <p className="sub">
         {dn} of {ts.length} to-dos done · {pc}%
@@ -458,7 +469,7 @@ export function Project({ p }: { p: ProjectKey }) {
         value={s.notes}
         placeholder="Goals, links, where you left off…"
         aria-label="Project notes"
-        onSave={(v) => patchSettings({ [notesKey]: v })}
+        onSave={(v) => updateProject(p, { notes: v })}
       />
     </>
   );
@@ -640,7 +651,7 @@ const TYPES: [ItemType, string][] = [
 export function ItemForm() {
   const editing = useDesk((s) => s.editing);
   const exists = useDesk((s) => !!(s.editing && s.items[s.editing.id]));
-  const settings = useDesk((s) => s.settings);
+  const projects = useProjects();
   const [x, setX] = useState<Item | null>(editing);
   if (!x) return null;
   const ty = x.type;
@@ -648,14 +659,17 @@ export function ItemForm() {
   const pOpts = (
     <>
       <option value="">No project</option>
-      <option value="p1">{settings.p1.name}</option>
-      <option value="p2">{settings.p2.name}</option>
+      {projects.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
     </>
   );
   const projectField = (
     <label>
       Project
-      <select className="in" name="project" value={x.project ?? ''} onChange={(e) => up({ project: (e.target.value || null) as ProjectKey | null })}>
+      <select className="in" name="project" value={x.project && projects.some((p) => p.id === x.project) ? x.project : ''} onChange={(e) => up({ project: e.target.value || null })}>
         {pOpts}
       </select>
     </label>
@@ -788,9 +802,6 @@ export function WindowBody({ k }: { k: WinKey }) {
       return <Meetings />;
     case 'todo':
       return <Todo />;
-    case 'p1':
-    case 'p2':
-      return <Project p={k} />;
     case 'future':
       return <Future />;
     case 'chat':
@@ -807,13 +818,14 @@ export function WindowBody({ k }: { k: WinKey }) {
       return <ActivityWin />;
     case 'feed':
       return <FeedWin />;
+    default:
+      return isProjectKey(k) ? <Project p={k} /> : null;
   }
 }
 
 export function WindowFooter({ k }: { k: WinKey }) {
   const items = useDesk((s) => s.items);
   const calM = useDesk((s) => s.calM);
-  const settings = useDesk((s) => s.settings);
   const all = Object.values(items);
   switch (k) {
     case 'today':
@@ -860,14 +872,6 @@ export function WindowFooter({ k }: { k: WinKey }) {
         </>
       );
     }
-    case 'p1':
-    case 'p2':
-      return (
-        <>
-          <span>{plural(all.filter((x) => x.project === k).length, 'object')}</span>
-          <AskLink q={`Make a plan for ${settings[k].name} for the next two weeks`}>Plan this →</AskLink>
-        </>
-      );
     case 'future':
       return (
         <>
@@ -888,8 +892,29 @@ export function WindowFooter({ k }: { k: WinKey }) {
     case 'feed':
       return <FeedFooter />;
     default:
-      return null;
+      return isProjectKey(k) ? <ProjectFooter p={k} n={all.filter((x) => x.project === k).length} /> : null;
   }
+}
+
+function ProjectFooter({ p, n }: { p: ProjectKey; n: number }) {
+  const name = useDesk((s) => s.projects[p]?.name);
+  if (!name) return null;
+  return (
+    <>
+      <span>{plural(n, 'object')}</span>
+      <span className="ftbtns">
+        <AskLink q={`Make a plan for ${name} for the next two weeks`}>Plan this →</AskLink>
+        <button
+          type="button"
+          onClick={() => {
+            if (window.confirm(`Delete the folder “${name}”? Its to-dos and meetings stay, with no project. You can undo this.`)) deleteProject(p);
+          }}
+        >
+          Delete folder
+        </button>
+      </span>
+    </>
+  );
 }
 
 function ChatFooter() {

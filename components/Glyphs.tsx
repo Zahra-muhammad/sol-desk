@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import type { WinKey } from '@/lib/client/store';
+import { useDesk, type WinKey } from '@/lib/client/store';
+import { darken, isProjectKey } from '@/lib/shared/projects';
 
 export function Glyph({ kind }: { kind: 'file' | 'dir' | 'app' }) {
   if (kind === 'dir')
@@ -82,6 +83,7 @@ const keys = [0, 1, 2, 3];
 /** The illustrated 62×50 desktop tiles from the prototype's thumb(). */
 export function Thumb({ k, style }: { k: WinKey; style?: React.CSSProperties }) {
   const gid = useId();
+  const folder = useDesk((s) => (isProjectKey(k) ? s.projects[k]?.color : undefined));
   const d = new Date().getDate();
   let body: React.ReactNode = null;
   switch (k) {
@@ -148,19 +150,6 @@ export function Thumb({ k, style }: { k: WinKey; style?: React.CSSProperties }) 
         </>
       );
       break;
-    case 'p1':
-    case 'p2': {
-      const [dark, light] = k === 'p1' ? ['#c99a12', '#ffc93c'] : ['#c2468e', '#ff6fc1'];
-      body = (
-        <>
-          <rect width="62" height="50" fill={BG} />
-          <path d="M8 13h17l4 4h25v24H8z" fill={dark} />
-          <rect x="8" y="19" width="46" height="23" rx="2" fill={light} />
-          <rect x="13" y="25" width="18" height="3" fill="#141414" opacity=".5" />
-        </>
-      );
-      break;
-    }
     case 'future':
       body = (
         <>
@@ -277,6 +266,17 @@ export function Thumb({ k, style }: { k: WinKey; style?: React.CSSProperties }) 
         </>
       );
       break;
+    default:
+      // A project folder, in its own colour.
+      if (folder)
+        body = (
+          <>
+            <rect width="62" height="50" fill={BG} />
+            <path d="M8 13h17l4 4h25v24H8z" fill={darken(folder)} />
+            <rect x="8" y="19" width="46" height="23" rx="2" fill={folder} />
+            <rect x="13" y="25" width="18" height="3" fill="#141414" opacity=".5" />
+          </>
+        );
   }
   return (
     <svg viewBox="0 0 62 50" aria-hidden="true" style={style}>

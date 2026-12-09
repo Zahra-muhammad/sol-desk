@@ -1,9 +1,10 @@
 'use client';
 
 import { useRef } from 'react';
-import { W, closeWin, focusWin, setGeo, toggleMax, wname } from '@/lib/client/actions';
+import { closeWin, focusWin, setGeo, toggleMax, wdef, wname } from '@/lib/client/actions';
 import { snd } from '@/lib/client/sound';
 import { S, useDesk, type WinKey } from '@/lib/client/store';
+import { isProjectKey } from '@/lib/shared/projects';
 import { Glyph } from './Glyphs';
 import { WindowBody, WindowFooter, hasFooter } from './windows';
 
@@ -11,11 +12,11 @@ export function WindowFrame({ k }: { k: WinKey }) {
   const g = useDesk((s) => s.geo[k]);
   const z = useDesk((s) => s.stack.indexOf(k));
   const maxed = useDesk((s) => s.maxed.includes(k));
-  const title = useDesk((s) => wname(k, s.settings, s.items, s.editing));
+  const title = useDesk((s) => wname(k, s.projects, s.items, s.editing));
   const ref = useRef<HTMLElement>(null);
   if (!g) return null;
 
-  const def = W[k];
+  const def = wdef(k);
   const style: React.CSSProperties = {
     left: g.x,
     top: g.y,
@@ -70,7 +71,7 @@ export function WindowFrame({ k }: { k: WinKey }) {
     window.addEventListener('pointercancel', up);
   };
 
-  const isProject = k === 'p1' || k === 'p2';
+  const isProject = isProjectKey(k);
   return (
     <section
       ref={ref}

@@ -2,8 +2,10 @@
 
 import { TODAY, fmtD, iso } from '@/lib/shared/dates';
 import { uid } from '@/lib/shared/ids';
+import { MAX_PROJECTS, isProjectKey, newProjectId, nextColor, nextPosition, sortProjects } from '@/lib/shared/projects';
 import {
   WINDOW_KEYS,
+  type AppWinKey,
   type DeskState,
   type Item,
   type ItemType,
@@ -11,6 +13,7 @@ import {
   type ChatInfo,
   type ChatMessage,
   type Note,
+  type Project,
   type ProjectKey,
   type Settings,
   type SettingsPatch,
@@ -38,13 +41,11 @@ export interface WinDef {
 }
 
 // Compact defaults so more of the desk shows. Bump LAYOUT_VERSION when these change to shrink saved windows once.
-export const W: Record<WinKey, WinDef> = {
+export const W: Record<AppWinKey | 'form', WinDef> = {
   today: { n: 'today.md', icon: 'file', w: 310, h: 410 },
   calendar: { n: 'calendar.app', icon: 'app', w: 560, h: 480 },
   meetings: { n: 'meetings.txt', icon: 'file', w: 360, h: 440 },
   todo: { n: 'to-do.md', icon: 'file', w: 370, h: 430 },
-  p1: { n: 'p1', icon: 'dir', w: 340, h: 440 },
-  p2: { n: 'p2', icon: 'dir', w: 340, h: 440 },
   future: { n: 'future.md', icon: 'file', w: 370, h: 450 },
   chat: { n: 'planner.chat', icon: 'app', w: 340, h: 460, flush: true },
   timer: { n: 'timer.app', icon: 'app', w: 320, h: 460 },
@@ -56,13 +57,15 @@ export const W: Record<WinKey, WinDef> = {
 };
 export const LAYOUT_VERSION = '2';
 
-export const ICONS: [WinKey, string][] = [
+/** Every project folder opens in the same kind of window. */
+const PROJECT_WIN: WinDef = { n: '', icon: 'dir', w: 340, h: 440 };
+export const wdef = (k: WinKey): WinDef => (k in W ? W[k as AppWinKey | 'form'] : PROJECT_WIN);
+
+const APP_ICONS: [AppWinKey, string][] = [
   ['today', 'today'],
   ['calendar', 'calendar'],
   ['meetings', 'meetings'],
   ['todo', 'to-do'],
-  ['p1', ''],
-  ['p2', ''],
   ['future', 'future'],
   ['chat', 'planner'],
   ['timer', 'timer'],
@@ -72,14 +75,21 @@ export const ICONS: [WinKey, string][] = [
   ['feed', 'feed'],
 ];
 
-export const iconLabel = (k: WinKey, s: Settings) => (k === 'p1' ? s.p1.name : k === 'p2' ? s.p2.name : ICONS.find((x) => x[0] === k)?.[1] ?? k);
+/** Desktop icons in order: the planner files, then every project folder, then the apps. */
+export function deskIcons(projects: Project[]): WinKey[] {
+  const keys = APP_ICONS.map(([k]) => k as WinKey);
+  keys.splice(keys.indexOf('todo') + 1, 0, ...projects.map((p) => p.id));
+  return keys;
+}
+
+export const iconLabel = (k: WinKey, projects: Record<string, Project>) =>
+  isProjectKey(k) ? (projects[k]?.name ?? 'folder') : (APP_ICONS.find((x) => x[0] === k)?.[1] ?? k);
 
 /** Title-bar / taskbar name. */
-export function wname(k: WinKey, s: Settings, items?: Record<string, Item>, editing?: Item | null): string {
-  if (k === 'p1') return s.p1.name;
-  if (k === 'p2') return s.p2.name;
+export function wname(k: WinKey, projects: Record<string, Project>, items?: Record<string, Item>, editing?: Item | null): string {
   if (k === 'form') return editing && items && items[editing.id] ? 'edit.md' : 'new.md';
-  return W[k].n;
+  if (isProjectKey(k)) return projects[k]?.name ?? 'folder';
+  return wdef(k).n;
 }
 
 let deskEl: HTMLElement | null = null;
@@ -91,14 +101,15 @@ export const isPhone = () => typeof window !== 'undefined' && window.innerWidth 
 export function defaultPos(k: WinKey): Geo {
   const dw = deskEl?.clientWidth ?? 1200;
   const dh = deskEl?.clientHeight ?? 800;
-  const w = W[k].w;
-  const P: Record<WinKey, [number, number]> = {
+  const def = wdef(k);
+  const w = def.w;
+  // Folders cascade from where the first two always opened.
+  const fi = Math.max(0, sortProjects(Object.values(S().projects)).findIndex((p) => p.id === k));
+  const P: Record<AppWinKey | 'form', [number, number]> = {
     today: [16, 16],
     calendar: [Math.max(16, dw - 160 - w - 30), 40],
     meetings: [390, 60],
     todo: [16, 330],
-    p1: [420, 90],
-    p2: [460, 120],
     future: [500, 50],
     chat: [Math.max(16, dw - 160 - 400), 70],
     timer: [Math.max(16, dw - 160 - 380 - 40), 100],
@@ -108,13 +119,13 @@ export function defaultPos(k: WinKey): Geo {
     feed: [Math.max(16, (dw - 160) / 2 - 380), 50],
     form: [Math.max(16, dw / 2 - 210), 80],
   };
-  const [x, y] = P[k];
+  const [x, y] = k in P ? P[k as AppWinKey | 'form'] : [420 + (fi % 8) * 36, 90 + (fi % 8) * 30];
   return {
     x: Math.min(x, Math.max(8, dw - w - 8)),
     y: Math.min(y, Math.max(8, dh - 200)),
     w,
     // Never taller than 80% of the desk.
-    h: W[k].h === 'auto' ? null : Math.min(W[k].h as number, Math.round(dh * 0.8)),
+    h: def.h === 'auto' ? null : Math.min(def.h as number, Math.round(dh * 0.8)),
   };
 }
 
@@ -126,7 +137,7 @@ export function openWin(k: WinKey, opts: { silent?: boolean } = {}) {
   }
   const saved = k === 'form' ? undefined : s.geo[k];
   const g: Geo = { ...defaultPos(k), ...(saved || {}) };
-  if (saved && saved.h == null && W[k].h !== 'auto') g.h = defaultPos(k).h;
+  if (saved && saved.h == null && wdef(k).h !== 'auto') g.h = defaultPos(k).h;
   setDesk({
     open: [...s.open, k],
     stack: [...s.stack.filter((x) => x !== k), k],
@@ -213,7 +224,7 @@ function persistLayout() {
     () => {
       const s = S();
       const out: WinLayout[] = [];
-      for (const k of WINDOW_KEYS) {
+      for (const k of [...WINDOW_KEYS, ...Object.keys(s.projects)]) {
         const g = s.geo[k];
         if (!g) continue;
         const z = s.stack.indexOf(k);
@@ -293,6 +304,7 @@ export function undoDelete() {
   if (l.kind === 'items') (l.recs as Item[]).forEach((x) => saveItem({ ...x, deletedAt: null }));
   if (l.kind === 'entries') (l.recs as TimeEntry[]).forEach((x) => saveRec('entries', { ...x, deletedAt: null }));
   if (l.kind === 'alarms') (l.recs as Alarm[]).forEach((x) => saveRec('alarms', { ...x, deletedAt: null }));
+  if (l.kind === 'projects') (l.recs as Project[]).forEach((x) => saveRec('projects', { ...x, deletedAt: null }));
   if (l.kind === 'notes') {
     (l.recs as Note[]).forEach((x) => saveRec('notes', { ...x, deletedAt: null }));
     setDesk({ noteSel: l.recs[0]?.id ?? null });
@@ -368,8 +380,8 @@ export function addQuick(it: Item) {
 
 // ---------------------------------------------------------------- time entries & notes (shared)
 
-type RecKind = 'entries' | 'notes' | 'alarms';
-type Rec<C extends RecKind> = C extends 'entries' ? TimeEntry : C extends 'notes' ? Note : Alarm;
+type RecKind = 'entries' | 'notes' | 'alarms' | 'projects';
+type Rec<C extends RecKind> = C extends 'entries' ? TimeEntry : C extends 'notes' ? Note : C extends 'projects' ? Project : Alarm;
 
 /** Save a time entry or note: on screen now, queued for the server. */
 export function saveRec<C extends RecKind>(c: C, rec: Rec<C>): Rec<C> {
@@ -495,13 +507,46 @@ export function deleteAlarm(id: string) {
   if (a) deleteRec('alarms', id, `Deleted alarm${a.label ? ` “${a.label}”` : ''}`);
 }
 
+// ---------------------------------------------------------------- project folders
+
+/** Make a project folder and open it, with its name ready to type over. */
+export function newProject(name = 'new project') {
+  const list = sortProjects(Object.values(S().projects));
+  if (list.length >= MAX_PROJECTS) {
+    toast(`That’s ${MAX_PROJECTS} folders — delete one to make room`);
+    return null;
+  }
+  const now = new Date().toISOString();
+  const p = saveRec('projects', { id: newProjectId(), name, notes: '', color: nextColor(list), position: nextPosition(list), createdAt: now, updatedAt: now, deletedAt: null });
+  openWin(p.id);
+  setTimeout(() => {
+    const el = document.querySelector(`#w-${p.id} .pname`) as HTMLInputElement | null;
+    el?.focus();
+    el?.select();
+  }, 40);
+  return p;
+}
+
+export function updateProject(id: string, p: Partial<Pick<Project, 'name' | 'notes' | 'color' | 'position'>>) {
+  const cur = S().projects[id];
+  if (!cur) return;
+  const next = { ...cur, ...p };
+  if (p.name !== undefined) next.name = p.name.replace(/\s+/g, ' ').trim().slice(0, 80) || 'untitled';
+  if ((Object.keys(p) as (keyof typeof p)[]).some((k) => next[k] !== cur[k])) saveRec('projects', next);
+}
+
+/** Delete a folder (Undo brings it back). Its items keep their place but show no project meanwhile. */
+export function deleteProject(id: string) {
+  const p = S().projects[id];
+  if (!p) return;
+  closeWin(id, true);
+  deleteRec('projects', id, `Deleted folder “${p.name}”`);
+  setDesk((s) => ({ todoP: s.todoP === id ? '' : s.todoP, timerProject: s.timerProject === id ? '' : s.timerProject }));
+}
+
 // ---------------------------------------------------------------- settings
 
 const PATCH_TO: Record<keyof SettingsPatch, (s: Settings, v: never) => Settings> = {
-  p1Name: (s, v) => ({ ...s, p1: { ...s.p1, name: v } }),
-  p1Notes: (s, v) => ({ ...s, p1: { ...s.p1, notes: v } }),
-  p2Name: (s, v) => ({ ...s, p2: { ...s.p2, name: v } }),
-  p2Notes: (s, v) => ({ ...s, p2: { ...s.p2, notes: v } }),
   theme: (s, v) => ({ ...s, theme: v }),
   sound: (s, v) => ({ ...s, sound: v }),
 };
@@ -523,11 +568,7 @@ export function patchSettings(p: SettingsPatch, debounce = false) {
     return;
   }
   for (const k of Object.keys(p) as (keyof SettingsPatch)[]) {
-    debounced('settings.' + k, () => {
-      const cur = S().settings;
-      const v = k === 'p1Name' ? cur.p1.name : k === 'p1Notes' ? cur.p1.notes : k === 'p2Name' ? cur.p2.name : k === 'p2Notes' ? cur.p2.notes : (cur as never)[k];
-      engine?.queueSettings({ [k]: v } as SettingsPatch);
-    });
+    debounced('settings.' + k, () => engine?.queueSettings({ [k]: S().settings[k] } as SettingsPatch));
   }
 }
 
@@ -674,49 +715,42 @@ export function receiveChats(list: ChatInfo[], first = false) {
 let engine: SyncEngine | null = null;
 export const getEngine = () => engine;
 
+/** Settings from the server, keeping any local change that hasn't reached it yet. */
 function applyPending(settings: Settings, incoming: Settings, pending: Pending): Settings {
   const keep: SettingsPatch = {};
-  const cur = settings;
-  if (pending.settings.has('p1Name')) keep.p1Name = cur.p1.name;
-  if (pending.settings.has('p1Notes')) keep.p1Notes = cur.p1.notes;
-  if (pending.settings.has('p2Name')) keep.p2Name = cur.p2.name;
-  if (pending.settings.has('p2Notes')) keep.p2Notes = cur.p2.notes;
-  if (pending.settings.has('theme')) keep.theme = cur.theme;
-  if (pending.settings.has('sound')) keep.sound = cur.sound;
+  for (const k of Object.keys(PATCH_TO) as (keyof SettingsPatch)[]) if (pending.settings.has(k)) (keep as Record<string, unknown>)[k] = settings[k];
   return applySettingsPatch(incoming, keep);
 }
 
-/** Don't overwrite a field that is being typed into right now. */
-function typingKeys(): Set<string> {
-  const a = document.activeElement as HTMLElement | null;
-  const out = new Set<string>();
-  if (!a) return out;
-  if (a.dataset.pn) out.add(a.dataset.pn + 'Name');
-  if (a.dataset.pnote) out.add(a.dataset.pnote + 'Notes');
-  return out;
-}
-
-export function receiveSettings(incoming: Settings, pending: Pending = { items: new Set(), entries: new Set(), notes: new Set(), alarms: new Set(), settings: new Set() }) {
+export function receiveSettings(incoming: Settings, pending?: Pending) {
   const s = S();
-  for (const k of typingKeys()) pending.settings.add(k);
-  const next = applyPending(s.settings, incoming, pending);
+  const next = applyPending(s.settings, incoming, pending ?? { items: new Set(), entries: new Set(), notes: new Set(), alarms: new Set(), projects: new Set(), settings: new Set() });
   if (next.theme !== s.settings.theme) applyTheme(next.theme);
   if (next.sound !== s.settings.sound) applySound(next.sound);
   setDesk({ settings: next });
 }
 
-/** Merge server copies of items, time entries, notes and alarms (newest wins; local unsaved edits are kept). */
-export function receiveRecords(r: { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[] }, pending?: Pending) {
-  // Don't replace the note being typed in right now.
-  const typingNote = (document.activeElement as HTMLElement | null)?.closest?.('#w-notes .ned') ? S().noteSel : null;
+/** Merge server copies of items, time entries, notes, alarms and folders (newest wins; local unsaved edits are kept). */
+export function receiveRecords(r: { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; projects?: Project[] }, pending?: Pending) {
+  const active = document.activeElement as HTMLElement | null;
+  // Don't replace the note, or the folder name / notes, being typed in right now.
+  const typingNote = active?.closest?.('#w-notes .ned') ? S().noteSel : null;
   const noteSkip = new Set(pending?.notes ?? []);
   if (typingNote) noteSkip.add(typingNote);
+  const projectSkip = new Set(pending?.projects ?? []);
+  const typingProject = active?.dataset?.pn || active?.dataset?.pnote;
+  if (typingProject) projectSkip.add(typingProject);
+  const before = S().projects;
   setDesk((s) => ({
     items: mergeById(s.items, r.items, pending?.items),
     entries: mergeById(s.entries, r.entries, pending?.entries),
     notes: mergeById(s.notes, r.notes, noteSkip),
     alarms: mergeById(s.alarms, r.alarms, pending?.alarms),
+    projects: mergeById(s.projects, r.projects, projectSkip),
   }));
+  // A folder deleted elsewhere (another device, the planner) closes here too.
+  const after = S().projects;
+  if (after !== before) for (const id of Object.keys(before)) if (!after[id]) closeWin(id, true);
 }
 
 export function startSync(cursor: string) {
@@ -760,6 +794,7 @@ export function loadState(state: DeskState, fresh: boolean) {
     entries: Object.fromEntries((state.entries ?? []).map((x) => [x.id, x])),
     notes: Object.fromEntries((state.notes ?? []).map((x) => [x.id, x])),
     alarms: Object.fromEntries((state.alarms ?? []).map((x) => [x.id, x])),
+    projects: Object.fromEntries((state.projects ?? []).map((x) => [x.id, x])),
     settings: state.settings,
   });
   receiveChats(state.chats ?? [], true);
@@ -774,20 +809,29 @@ export function loadState(state: DeskState, fresh: boolean) {
     } catch {
       /* ignore */
     }
-    for (const l of state.layout) {
-      const d = W[l.key];
+    const projects = S().projects;
+    // Windows of folders that no longer exist are dropped.
+    const layout = state.layout.filter((l) => !isProjectKey(l.key) || projects[l.key]);
+    for (const l of layout) {
+      const d = wdef(l.key);
       geo[l.key] = resetSizes ? { x: l.x, y: l.y, w: d.w, h: d.h === 'auto' ? null : (d.h as number) } : { x: l.x, y: l.y, w: l.w, h: l.h };
       lastLayout[l.key] = JSON.stringify(l);
     }
     setDesk({ geo });
-    const open = state.layout.filter((l) => l.open).sort((a, b) => a.z - b.z).map((l) => l.key);
+    const open = layout.filter((l) => l.open).sort((a, b) => a.z - b.z).map((l) => l.key);
     const first: WinKey[] = open.length ? open : isPhone() ? ['today'] : ['today', 'calendar'];
     first.forEach((k) => openWin(k, { silent: true }));
   }
 
   // Re-apply anything queued on this device that never reached the server.
   void e.restore().then((ob) => {
-    receiveRecords({ items: Object.values(ob.items), entries: Object.values(ob.entries), notes: Object.values(ob.notes), alarms: Object.values(ob.alarms) });
+    receiveRecords({
+      items: Object.values(ob.items),
+      entries: Object.values(ob.entries),
+      notes: Object.values(ob.notes),
+      alarms: Object.values(ob.alarms),
+      projects: Object.values(ob.projects ?? {}),
+    });
     if (Object.keys(ob.settings).length) setDesk((s) => ({ settings: applySettingsPatch(s.settings, ob.settings) }));
     if (!e.isEmpty()) void e.flush();
   });

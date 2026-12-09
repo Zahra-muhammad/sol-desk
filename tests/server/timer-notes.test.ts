@@ -91,8 +91,10 @@ describe('planner context', () => {
   it('includes time tracked per project, the running timer and recent notes', () => {
     const now = new Date();
     const ago = (min: number) => new Date(now.getTime() - min * 60e3).toISOString();
-    const settings = { ...DEFAULT_SETTINGS, p1: { name: 'Finapt', notes: '' }, p2: { name: 'bazaar', notes: '' } };
-    const text = contextBlock([], settings, now, {
+    const t = now.toISOString();
+    const folder = (id: string, name: string, position: number) => ({ id, name, notes: '', color: '#ffc93c', position, createdAt: t, updatedAt: t, deletedAt: null });
+    const text = contextBlock([], DEFAULT_SETTINGS, now, {
+      projects: [folder('p2', 'bazaar', 1), folder('p1', 'Finapt', 0)],
       entries: [
         entry({ project: 'p1', startedAt: ago(200), endedAt: ago(80) }),
         entry({ project: 'p2', label: 'Bazaar doc', startedAt: ago(30), endedAt: null }),

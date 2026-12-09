@@ -1,9 +1,9 @@
 'use client';
 
 import { editItem, toggleDone } from '@/lib/client/actions';
-import { pname, useDesk } from '@/lib/client/store';
 import { MON, TODAY, fmtD, parse } from '@/lib/shared/dates';
 import type { Item } from '@/lib/shared/types';
+import { ProjectChip } from './Projects';
 
 interface Opts {
   showDate?: boolean;
@@ -13,11 +13,16 @@ interface Opts {
 
 /** One line in a list: key (to-do) or marker, time, title, project chip, date. Click to edit. */
 export function Row({ x, showDate, noTime, noProj }: { x: Item } & Opts) {
-  const settings = useDesk((s) => s.settings);
   const late = x.type === 'task' && !x.done && !!x.date && x.date < TODAY();
   return (
     <div
       className={`row ${x.done ? 'dn' : ''}`}
+      // Hooks for the planner's custom look ("make overdue to-dos red"): type, date, done, late, project.
+      data-type={x.type}
+      data-date={x.date ?? undefined}
+      data-done={x.done || undefined}
+      data-late={late || undefined}
+      data-project={x.project ?? undefined}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('.key')) return;
         editItem(x.id);
@@ -40,7 +45,7 @@ export function Row({ x, showDate, noTime, noProj }: { x: Item } & Opts) {
       <button type="button" className="ti">
         {x.title}
       </button>
-      {x.project && !noProj && <span className={`pj ${x.project}`}>{pname(settings, x.project)}</span>}
+      {!noProj && <ProjectChip id={x.project} />}
       {showDate && x.date && (
         <span className={`due ${late ? 'late' : ''}`}>{x.month ? MON[parse(x.date).getMonth()].slice(0, 3) : fmtD(x.date)}</span>
       )}

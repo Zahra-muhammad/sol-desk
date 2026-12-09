@@ -1,27 +1,34 @@
 import { addD, iso, pad } from './dates';
 import { uid } from './ids';
-import type { Item, ItemType, ProjectKey } from './types';
+import type { Item, ItemType, Project, ProjectKey } from './types';
 
 const MEETING_WORDS = /\b(meet|meeting|call|zoom|sync|interview|standup)\b/i;
 const WEEKDAY = /\b(next\s+)?(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)\b/i;
 
 /**
  * Plain-language quick add, ported from the prototype:
- *   "call Ali tomorrow 3pm #1" → meeting tomorrow 15:00 in project one
+ *   "call Ali tomorrow 3pm #1" → meeting tomorrow 15:00 in the first project folder
  *   "gym 7am"                  → event today 07:00
- *   "send invoice fri #2"      → to-do on Friday in project two
+ *   "send invoice fri #atlas"  → to-do on Friday in the folder named Atlas
+ * `projects` are the folders in desk order (for #1, #2, … and #name).
  */
-export function quickAdd(text: string, now = new Date()): Item {
+export function quickAdd(text: string, now = new Date(), projects: Pick<Project, 'id' | 'name'>[] = []): Item {
   let t = ' ' + text + ' ';
   let date = '';
   let time = '';
   let type: ItemType = 'task';
   let project: ProjectKey | null = null;
 
-  // #1 / #2 / #p1 / #p2 — the "#" is required so "buy 1 milk" stays a plain to-do.
-  if (/\s#p?1(?=\s)/i.test(t)) project = 'p1';
-  if (/\s#p?2(?=\s)/i.test(t)) project = 'p2';
-  t = t.replace(/\s#p?[12](?=\s)/gi, ' ');
+  // #1 / #p2 (folder order) or #name (spaces left out) — the "#" is required so "buy 1 milk" stays a plain to-do.
+  // A tag that matches no folder stays in the title.
+  const squash = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+  t = t.replace(/\s#([\p{L}\p{N}_-]+)(?=\s)/gu, (m, tag: string) => {
+    const n = /^p?(\d{1,2})$/i.exec(tag);
+    const hit = n ? projects[Number(n[1]) - 1] : projects.find((p) => squash(p.name) === squash(tag));
+    if (!hit) return m;
+    project = hit.id;
+    return ' ';
+  });
 
   const rel: [RegExp, number][] = [
     [/\bday after tomorrow\b/i, 2],

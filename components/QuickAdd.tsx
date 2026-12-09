@@ -2,6 +2,8 @@
 
 import { useRef } from 'react';
 import { addQuick } from '@/lib/client/actions';
+import { S } from '@/lib/client/store';
+import { sortProjects } from '@/lib/shared/projects';
 import { quickAdd } from '@/lib/shared/quickAdd';
 import type { ProjectKey } from '@/lib/shared/types';
 
@@ -16,7 +18,7 @@ export function QuickAdd({ kind, project, placeholder, label }: { kind?: 'task';
         const el = ref.current;
         const v = el?.value.trim();
         if (!el || !v) return;
-        const it = quickAdd(v);
+        const it = quickAdd(v, new Date(), sortProjects(Object.values(S().projects)));
         if (kind === 'task') {
           it.type = 'task';
           it.time = null;

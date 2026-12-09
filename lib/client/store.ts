@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { TODAY, iso } from '@/lib/shared/dates';
-import { DEFAULT_SETTINGS, type Alarm, type ChatInfo, type ChatMessage, type Item, type Note, type ProjectKey, type SavedWinKey, type Settings, type TimeEntry } from '@/lib/shared/types';
+import { DEFAULT_SETTINGS, type Alarm, type ChatInfo, type ChatMessage, type Item, type Note, type Project, type ProjectKey, type SavedWinKey, type Settings, type TimeEntry } from '@/lib/shared/types';
 import type { YearActivity } from '@/lib/shared/activity';
 import type { Collection, SaveStatus } from './sync';
 
@@ -33,6 +33,8 @@ export interface DeskStore {
   notes: Record<string, Note>;
   /** Alarms & countdowns (alarms.app). */
   alarms: Record<string, Alarm>;
+  /** Project folders by id (live ones only). */
+  projects: Record<string, Project>;
   settings: Settings;
   /** planner.chat: every chat (most recent first), the open one (null = a new chat not started yet), and its messages. */
   chats: ChatInfo[];
@@ -73,7 +75,7 @@ export interface DeskStore {
   startOpen: boolean;
   toast: { msg: string; undo: boolean; n: number } | null;
   /** What Undo brings back: the last thing deleted (items, time entries or notes). */
-  lastDeleted: { kind: Collection; recs: (Item | TimeEntry | Note | Alarm)[] } | null;
+  lastDeleted: { kind: Collection; recs: (Item | TimeEntry | Note | Alarm | Project)[] } | null;
 
   locked: boolean;
   lockMode: LockMode;
@@ -90,6 +92,7 @@ export const initialDesk = (): DeskStore => ({
   entries: {},
   notes: {},
   alarms: {},
+  projects: {},
   settings: DEFAULT_SETTINGS,
   chats: [],
   chatId: null,
@@ -130,4 +133,5 @@ export const useDesk = create<DeskStore>(initialDesk);
 export const S = () => useDesk.getState();
 export const setDesk = useDesk.setState;
 
-export const pname = (s: Settings, p: ProjectKey | null | undefined) => (p === 'p1' ? s.p1.name : p === 'p2' ? s.p2.name : '');
+/** A project folder's name, or '' for none (or a folder that was deleted). */
+export const pname = (projects: Record<string, Project>, p: ProjectKey | null | undefined) => (p && projects[p] ? projects[p].name : '');

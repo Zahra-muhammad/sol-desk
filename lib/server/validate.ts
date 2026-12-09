@@ -1,7 +1,8 @@
 import 'server-only';
 import { z } from 'zod';
 import { ID_RE } from '@/lib/shared/ids';
-import { WINDOW_KEYS, type Alarm, type Item, type Note, type SettingsPatch, type TimeEntry, type WinLayout } from '@/lib/shared/types';
+import { HEX_RE, PROJECT_ID_RE, isProjectKey } from '@/lib/shared/projects';
+import { WINDOW_KEYS, type Alarm, type Item, type Note, type Project, type SettingsPatch, type TimeEntry, type WinLayout } from '@/lib/shared/types';
 
 const isIso = (v: string) => !Number.isNaN(Date.parse(v));
 const isDay = (d: string) => {
@@ -38,7 +39,7 @@ export const ItemIn = z.object({
     .number()
     .transform((n) => (Number.isFinite(n) ? Math.max(0, Math.min(100000, Math.round(n))) : 0))
     .catch(0),
-  project: z.enum(['p1', 'p2']).nullable().catch(null),
+  project: z.string().regex(PROJECT_ID_RE).nullable().catch(null),
   done: z.boolean().catch(false),
   doneAt: ts.nullable().catch(null),
   month: z.boolean().catch(false),
@@ -54,7 +55,7 @@ export const ItemIn = z.object({
 export const EntryIn = z.object({
   id: z.string().regex(ID_RE),
   label: clip(300),
-  project: z.enum(['p1', 'p2']).nullable().catch(null),
+  project: z.string().regex(PROJECT_ID_RE).nullable().catch(null),
   startedAt: ts,
   endedAt: ts.nullable().catch(null),
   createdAt: ts.catch(() => new Date().toISOString()),
@@ -83,15 +84,25 @@ export const NoteIn = z.object({
   deletedAt: ts.nullable().catch(null),
 }) satisfies z.ZodType<Note, unknown>;
 
-const name = z
-  .string()
-  .transform((s) => s.trim().slice(0, 80) || 'untitled');
+/** A project folder from the client. */
+export const ProjectIn = z.object({
+  id: z.string().regex(PROJECT_ID_RE),
+  name: z
+    .string()
+    .catch('')
+    .transform((s) => s.replace(/\s+/g, ' ').trim().slice(0, 80) || 'untitled'),
+  notes: clip(50000),
+  color: z.string().regex(HEX_RE).catch('#ffc93c').transform((c) => c.toLowerCase()),
+  position: z.coerce
+    .number()
+    .transform((n) => (Number.isFinite(n) ? Math.max(0, Math.min(10000, Math.round(n))) : 0))
+    .catch(0),
+  createdAt: ts.catch(() => new Date().toISOString()),
+  updatedAt: ts,
+  deletedAt: ts.nullable().catch(null),
+}) satisfies z.ZodType<Project, unknown>;
 
 export const SettingsPatchIn = z.object({
-  p1Name: name.optional(),
-  p1Notes: z.string().max(50000).optional(),
-  p2Name: name.optional(),
-  p2Notes: z.string().max(50000).optional(),
   theme: z.enum(['dark', 'light']).optional(),
   sound: z.boolean().optional(),
 }) satisfies z.ZodType<SettingsPatch, unknown>;
@@ -99,7 +110,7 @@ export const SettingsPatchIn = z.object({
 const coord = z.coerce.number().transform((n) => Math.round(Math.max(-5000, Math.min(10000, n))));
 
 export const LayoutIn = z.object({
-  key: z.enum(WINDOW_KEYS),
+  key: z.union([z.enum(WINDOW_KEYS), z.string().refine(isProjectKey)]),
   x: coord,
   y: coord,
   w: coord,
@@ -113,8 +124,9 @@ export const PushIn = z.object({
   entries: z.array(EntryIn).max(1000).optional(),
   notes: z.array(NoteIn).max(1000).optional(),
   alarms: z.array(AlarmIn).max(1000).optional(),
+  projects: z.array(ProjectIn).max(200).optional(),
   settings: SettingsPatchIn.optional(),
-  layout: z.array(LayoutIn).max(20).optional(),
+  layout: z.array(LayoutIn).max(60).optional(),
 });
 
 export const PasswordIn = z.object({ password: z.string().min(1).max(1024) });

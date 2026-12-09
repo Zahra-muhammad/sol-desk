@@ -1,11 +1,12 @@
 import 'server-only';
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { ID_RE, uid } from '@/lib/shared/ids';
-import type { Alarm, Backup, ChatInfo, ChatMessage, FeedItem, SavedArticle, DeskDelta, DeskState, Item, Note, Settings, SettingsPatch, TimeEntry, WinLayout } from '@/lib/shared/types';
+import { PALETTE } from '@/lib/shared/projects';
+import type { Alarm, Backup, ChatInfo, ChatMessage, FeedItem, SavedArticle, DeskDelta, DeskState, Item, Note, Project, Settings, SettingsPatch, TimeEntry, WinLayout } from '@/lib/shared/types';
 import type { DB } from './db/client';
-import { alarms, chatMessages, chats, items, notes, savedArticles, settings, timeEntries, windowLayout } from './db/schema';
+import { alarms, chatMessages, chats, items, notes, projects, savedArticles, settings, timeEntries, windowLayout } from './db/schema';
 import { feedUrl, sanitizeArticle } from './feeds';
-import { AlarmIn, EntryIn, ItemIn, LayoutIn, NoteIn, SettingsPatchIn, normalizeImportedEntry, normalizeImportedItem } from './validate';
+import { AlarmIn, EntryIn, ItemIn, LayoutIn, NoteIn, ProjectIn, SettingsPatchIn, normalizeImportedEntry, normalizeImportedItem } from './validate';
 
 type ItemRow = typeof items.$inferSelect;
 type SettingsRow = typeof settings.$inferSelect;
@@ -61,10 +62,21 @@ export function toNote(r: typeof notes.$inferSelect): Note {
   };
 }
 
+export function toProject(r: typeof projects.$inferSelect): Project {
+  return {
+    id: r.id,
+    name: r.name,
+    notes: r.notes,
+    color: r.color,
+    position: r.position,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
+  };
+}
+
 function toSettings(r: SettingsRow): Settings {
   return {
-    p1: { name: r.p1Name, notes: r.p1Notes },
-    p2: { name: r.p2Name, notes: r.p2Notes },
     theme: r.theme,
     sound: r.sound,
     updatedAt: r.updatedAt.toISOString(),
@@ -334,6 +346,53 @@ export async function liveEntries(db: DB, days = 60): Promise<TimeEntry[]> {
   return rows.map(toEntry);
 }
 
+// ---------------------------------------------------------------- project folders
+
+/** Upsert project folders. Newest updatedAt wins; deletes are soft. */
+export async function pushProjects(db: DB, list: Project[], opts: { force?: boolean; now?: Date } = {}): Promise<Project[]> {
+  if (!list.length) return [];
+  const now = opts.now ?? new Date();
+  const latest = new Map<string, Project>();
+  for (const p of list) {
+    const cur = latest.get(p.id);
+    if (!cur || cur.updatedAt <= p.updatedAt) latest.set(p.id, p);
+  }
+  const rows = [...latest.values()].map((p) => ({
+    id: p.id,
+    name: p.name,
+    notes: p.notes,
+    color: p.color,
+    position: p.position,
+    createdAt: new Date(p.createdAt),
+    updatedAt: new Date(Math.min(Date.parse(p.updatedAt), now.getTime() + MAX_FUTURE_MS)),
+    deletedAt: p.deletedAt ? new Date(p.deletedAt) : null,
+    syncedAt: sql`now()`,
+  }));
+  await db
+    .insert(projects)
+    .values(rows)
+    .onConflictDoUpdate({
+      target: projects.id,
+      set: {
+        name: ex('name'),
+        notes: ex('notes'),
+        color: ex('color'),
+        position: ex('position'),
+        updatedAt: ex('updated_at'),
+        deletedAt: ex('deleted_at'),
+        syncedAt: sql`now()`,
+      },
+      ...(opts.force ? {} : { setWhere: sql`${projects.updatedAt} <= excluded.updated_at` }),
+    });
+  return (await db.select().from(projects).where(inArray(projects.id, [...latest.keys()]))).map(toProject);
+}
+
+/** Live project folders in desk order. */
+export async function liveProjects(db: DB): Promise<Project[]> {
+  const rows = await db.select().from(projects).where(isNull(projects.deletedAt)).orderBy(asc(projects.position), asc(projects.createdAt));
+  return rows.map(toProject);
+}
+
 // ---------------------------------------------------------------- settings
 
 export async function ensureSettings(db: DB) {
@@ -432,8 +491,9 @@ export async function getState(db: DB): Promise<DeskState> {
   const entries = await liveEntries(db);
   const nts = await liveNotes(db);
   const als = await liveAlarms(db);
+  const prj = await liveProjects(db);
   const [st, chatList, layout] = [await getSettings(db), await listChats(db), await getLayout(db)];
-  return { items: its, entries, notes: nts, alarms: als, settings: st, chats: chatList, layout, cursor: cursor.toISOString() };
+  return { items: its, entries, notes: nts, alarms: als, projects: prj, settings: st, chats: chatList, layout, cursor: cursor.toISOString() };
 }
 
 /** Everything that changed since `since` — including deletions, so other devices drop them too. */
@@ -444,6 +504,7 @@ export async function getDelta(db: DB, since: Date): Promise<DeskDelta> {
   const changedEntries = await db.select().from(timeEntries).where(gt(timeEntries.syncedAt, lower));
   const changedNotes = await db.select().from(notes).where(gt(notes.syncedAt, lower));
   const changedAlarms = await db.select().from(alarms).where(gt(alarms.syncedAt, lower));
+  const changedProjects = await db.select().from(projects).where(gt(projects.syncedAt, lower));
   const [s] = await db
     .select()
     .from(settings)
@@ -456,6 +517,7 @@ export async function getDelta(db: DB, since: Date): Promise<DeskDelta> {
     entries: changedEntries.map(toEntry),
     notes: changedNotes.map(toNote),
     alarms: changedAlarms.map(toAlarm),
+    projects: changedProjects.map(toProject),
     settings: s ? toSettings(s) : null,
     chats: chatsChanged ? await listChats(db) : null,
     cursor: cursor.toISOString(),
@@ -499,7 +561,8 @@ export async function exportAll(db: DB): Promise<Backup> {
     entries: (await db.select().from(timeEntries).orderBy(asc(timeEntries.startedAt))).map(toEntry),
     notes: (await db.select().from(notes).orderBy(asc(notes.createdAt))).map(toNote),
     alarms: (await db.select().from(alarms).orderBy(asc(alarms.at))).map(toAlarm),
-    settings: { p1: st.p1, p2: st.p2, theme: st.theme, sound: st.sound },
+    projects: (await db.select().from(projects).orderBy(asc(projects.position), asc(projects.createdAt))).map(toProject),
+    settings: { theme: st.theme, sound: st.sound },
     chat,
     chats: await listChats(db),
     layout: await getLayout(db),
@@ -513,7 +576,7 @@ export class ImportError extends Error {}
  * Restore a backup. Every item in the file is written as it is in the file (and wins over the
  * server's copy, including bringing back deleted ones). Items not in the file are left alone.
  */
-export async function importBackup(db: DB, raw: unknown): Promise<{ items: number; entries: number; notes: number; alarms: number; skipped: number }> {
+export async function importBackup(db: DB, raw: unknown): Promise<{ items: number; entries: number; notes: number; alarms: number; projects: number; skipped: number }> {
   if (!raw || typeof raw !== 'object' || !Array.isArray((raw as { items?: unknown }).items)) {
     throw new ImportError('Not a desk backup: expected an "items" list.');
   }
@@ -566,15 +629,31 @@ export async function importBackup(db: DB, raw: unknown): Promise<{ items: numbe
 
   const s = data.settings as { p1?: { name?: unknown; notes?: unknown }; p2?: { name?: unknown; notes?: unknown }; theme?: unknown; sound?: unknown } | undefined;
   if (s && typeof s === 'object') {
-    const patch = SettingsPatchIn.safeParse({
-      p1Name: s.p1?.name,
-      p1Notes: s.p1?.notes,
-      p2Name: s.p2?.name,
-      p2Notes: s.p2?.notes,
-      theme: s.theme,
-      sound: s.sound,
-    });
+    const patch = SettingsPatchIn.safeParse({ theme: s.theme, sound: s.sound });
     if (patch.success) await patchSettings(db, patch.data);
+  }
+
+  // Project folders. Backups made before folders could be added keep the first two in settings.p1 / p2.
+  let projectsIn = 0;
+  const rawProjects = (raw as { projects?: unknown }).projects;
+  const prj: Project[] = [];
+  if (Array.isArray(rawProjects)) {
+    for (const r of rawProjects) {
+      const p = ProjectIn.safeParse(normalizeImportedEntry(r, now));
+      if (p.success) prj.push(p.data);
+      else skipped++;
+    }
+  } else if (s && typeof s === 'object') {
+    (['p1', 'p2'] as const).forEach((k, i) => {
+      const old = s[k];
+      if (!old || typeof old !== 'object') return;
+      const p = ProjectIn.safeParse({ id: k, name: old.name, notes: old.notes, color: PALETTE[i], position: i, updatedAt: now.toISOString() });
+      if (p.success) prj.push(p.data);
+    });
+  }
+  if (prj.length) {
+    await pushProjects(db, prj, { force: true, now });
+    projectsIn = prj.length;
   }
 
   const chatsIn = (raw as { chats?: unknown }).chats;
@@ -632,7 +711,7 @@ export async function importBackup(db: DB, raw: unknown): Promise<{ items: numbe
     }
   }
 
-  return { items: good.length, entries: entriesIn, notes: notesIn, alarms: alarmsIn, skipped };
+  return { items: good.length, entries: entriesIn, notes: notesIn, alarms: alarmsIn, projects: projectsIn, skipped };
 }
 
 // ---------------------------------------------------------------- feed.app saved articles

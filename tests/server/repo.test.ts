@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DB } from '@/lib/server/db/connect';
-import { chatMessages, chats, items } from '@/lib/server/db/schema';
+import { notInArray } from 'drizzle-orm';
+import { chatMessages, chats, items, projects } from '@/lib/server/db/schema';
 import {
   addChat,
   createChat,
@@ -14,8 +15,10 @@ import {
   getState,
   importBackup,
   liveItems,
+  liveProjects,
   patchSettings,
   pushItems,
+  pushProjects,
   putLayout,
 } from '@/lib/server/repo';
 import { later, makeItem } from '../helpers/fixtures';
@@ -31,6 +34,8 @@ beforeEach(async () => {
   await db.delete(items);
   await db.delete(chatMessages);
   await db.delete(chats);
+  // Keep only the two folders every desk starts with.
+  await db.delete(projects).where(notInArray(projects.id, ['p1', 'p2']));
 });
 
 describe('save', () => {
@@ -109,14 +114,29 @@ describe('delete and undo', () => {
   });
 });
 
-describe('settings, chat, layout', () => {
+describe('settings, folders, chat, layout', () => {
   it('patches only the fields sent', async () => {
-    await patchSettings(db, { p1Name: 'Atlas' });
-    await patchSettings(db, { p2Notes: 'ship v2' });
+    await patchSettings(db, { sound: false });
     const s = await getSettings(db);
-    expect(s.p1.name).toBe('Atlas');
-    expect(s.p2.notes).toBe('ship v2');
+    expect(s.sound).toBe(false);
     expect(s.theme).toBe('dark');
+    await patchSettings(db, { sound: true });
+  });
+
+  it('project folders sync like items: newest wins, soft deletes reach other devices', async () => {
+    const t0 = new Date().toISOString();
+    const made = { id: 'pnew1', name: 'Atlas', notes: '', color: '#4cc9f0', position: 2, createdAt: t0, updatedAt: t0, deletedAt: null };
+    await pushProjects(db, [made]);
+    expect((await liveProjects(db)).map((p) => p.id)).toEqual(['p1', 'p2', 'pnew1']);
+    const { cursor } = await getState(db);
+    // An older edit loses.
+    await pushProjects(db, [{ ...made, name: 'Old', updatedAt: new Date(Date.parse(t0) - 5000).toISOString() }]);
+    expect((await liveProjects(db)).find((p) => p.id === 'pnew1')?.name).toBe('Atlas');
+    const t1 = later(t0);
+    await pushProjects(db, [{ ...made, deletedAt: t1, updatedAt: t1 }]);
+    const d = await getDelta(db, new Date(cursor));
+    expect(d.projects.find((p) => p.id === 'pnew1')?.deletedAt).toBe(t1);
+    expect((await getState(db)).projects.map((p) => p.id)).toEqual(['p1', 'p2']);
   });
 
   it('keeps separate chats, each with its own messages', async () => {
@@ -149,10 +169,17 @@ describe('settings, chat, layout', () => {
 
 describe('export and import', () => {
   it('round-trips everything into an empty desk', async () => {
-    const a = makeItem({ title: 'Plan launch', date: '2026-12-01', project: 'p2', notes: 'n' });
+    const a = makeItem({ title: 'Plan launch', date: '2026-12-01', project: 'pthird', notes: 'n' });
     const b = makeItem({ type: 'event', title: 'Gym', date: '2026-11-20', time: '07:00', dur: 60 });
     await pushItems(db, [a, b]);
-    await patchSettings(db, { p1Name: 'Atlas', p2Name: 'Bloom', theme: 'light' });
+    await patchSettings(db, { theme: 'light' });
+    const [p1, p2] = await liveProjects(db);
+    const t = new Date().toISOString();
+    await pushProjects(db, [
+      { ...p1, name: 'Atlas', updatedAt: t },
+      { ...p2, name: 'Bloom', updatedAt: t },
+      { id: 'pthird', name: 'Third', notes: 'x', color: '#4cc9f0', position: 2, createdAt: t, updatedAt: t, deletedAt: null },
+    ]);
     const c = await createChat(db, 'Morning');
     await addChat(db, c.id, 'user', 'Plan my day');
     await addChat(db, c.id, 'assistant', 'Here you go', 0, 'Added 1 item');
@@ -165,11 +192,16 @@ describe('export and import', () => {
     const other = await openDb('pglite:memory', { migrate: true });
     try {
       const res = await importBackup(other.db, backup);
-      expect(res).toEqual({ items: 2, entries: 0, notes: 0, alarms: 0, skipped: 0 });
+      expect(res).toEqual({ items: 2, entries: 0, notes: 0, alarms: 0, projects: 3, skipped: 0 });
       const st = await getState(other.db);
       expect(st.items.map((x) => x.title).sort()).toEqual(['Gym', 'Plan launch']);
-      expect(st.items.find((x) => x.title === 'Plan launch')).toMatchObject({ date: '2026-12-01', project: 'p2', notes: 'n' });
-      expect(st.settings).toMatchObject({ p1: { name: 'Atlas' }, p2: { name: 'Bloom' }, theme: 'light' });
+      expect(st.items.find((x) => x.title === 'Plan launch')).toMatchObject({ date: '2026-12-01', project: 'pthird', notes: 'n' });
+      expect(st.settings).toMatchObject({ theme: 'light' });
+      expect(st.projects.map((p) => [p.id, p.name, p.color])).toEqual([
+        ['p1', 'Atlas', '#ffc93c'],
+        ['p2', 'Bloom', '#ff6fc1'],
+        ['pthird', 'Third', '#4cc9f0'],
+      ]);
       expect(st.chats.map((x) => x.title)).toEqual(['Morning']);
       expect((await listChat(other.db, c.id)).map((m) => [m.content, m.actions])).toEqual([
         ['Plan my day', ''],
@@ -208,11 +240,12 @@ describe('export and import', () => {
       settings: { p1: { name: 'Atlas', notes: '' }, p2: { name: 'Bloom', notes: 'hi' } },
     };
     const res = await importBackup(db, proto);
-    expect(res).toEqual({ items: 2, entries: 0, notes: 0, alarms: 0, skipped: 1 });
+    expect(res).toEqual({ items: 2, entries: 0, notes: 0, alarms: 0, projects: 2, skipped: 1 });
     const live = await liveItems(db);
     expect(live.find((x) => x.id === 'iabc123')).toMatchObject({ date: null, time: null, project: 'p2' });
     expect(live.find((x) => x.id === 'iabc124')).toMatchObject({ project: null, done: true });
-    expect((await getSettings(db)).p2.notes).toBe('hi');
+    // Older backups keep the first two folders in settings.p1 / p2.
+    expect((await liveProjects(db)).find((p) => p.id === 'p2')).toMatchObject({ name: 'Bloom', notes: 'hi' });
   });
 
   it('rejects something that is not a backup', async () => {

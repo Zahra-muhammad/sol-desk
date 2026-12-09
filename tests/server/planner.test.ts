@@ -36,7 +36,7 @@ const { POST: plannerPOST } = await import('@/app/api/planner/route');
 const setup = await import('@/app/api/auth/setup/route');
 const { getDb } = await import('@/lib/server/db/client');
 const schema = await import('@/lib/server/db/schema');
-const { patchSettings, pushItems, liveItems } = await import('@/lib/server/repo');
+const { liveProjects, pushProjects, pushItems, liveItems } = await import('@/lib/server/repo');
 const { makeItem } = await import('../helpers/fixtures');
 
 let cookie = '';
@@ -71,7 +71,12 @@ beforeAll(async () => {
     }),
   );
   cookie = (r.headers.get('set-cookie') || '').split(';')[0];
-  await patchSettings(db, { p1Name: 'Atlas', p1Notes: 'Launch in December', p2Name: 'Bloom' });
+  const [p1, p2] = await liveProjects(db);
+  const t = new Date().toISOString();
+  await pushProjects(db, [
+    { ...p1, name: 'Atlas', notes: 'Launch in December', updatedAt: t },
+    { ...p2, name: 'Bloom', updatedAt: t },
+  ]);
 });
 
 afterAll(() => {
@@ -129,7 +134,8 @@ describe('planner.chat API', () => {
     const sys = (calls[0].system as { text: string }[]).map((s) => s.text).join('\n');
     expect(sys).toMatch(/warm, direct planning coach/);
     expect(sys).toContain('time zone: Asia/Dubai');
-    expect(sys).toContain('p1 = "Atlas" (notes: Launch in December)');
+    expect(sys).toContain('- [p1] "Atlas" colour #ffc93c — notes: Launch in December');
+    expect(sys).toContain('- [p2] "Bloom" colour #ff6fc1');
     expect(sys).toContain('open, OVERDUE | Overdue thing');
     // Outside the window (14 days back → 60 days ahead):
     expect(sys).not.toContain('Ancient thing');

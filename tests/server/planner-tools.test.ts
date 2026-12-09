@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDb, type DB } from '@/lib/server/db/connect';
 import { runTool } from '@/lib/server/plannerTools';
-import { getSettings, liveAlarms, liveEntries, liveItems, liveNotes, pushItems } from '@/lib/server/repo';
+import { getSettings, liveAlarms, liveEntries, liveItems, liveNotes, liveProjects, pushItems } from '@/lib/server/repo';
 import { parseAlarm, ringing, zonedToUtc } from '@/lib/shared/alarm';
 import { makeItem } from '../helpers/fixtures';
 
@@ -78,13 +78,51 @@ describe('planner tools act on every app', () => {
     await runTool('update_note', { id, append: 'two' }, ctx());
     expect((await liveNotes(db)).find((x) => x.id === id)?.body).toBe('one\ntwo');
 
-    const st = await runTool('update_settings', { p1_name: 'Finapt', theme: 'light' }, ctx());
-    expect(st.did).toEqual(['Renamed “project one” to “Finapt”', 'Switched to light theme']);
-    expect((await getSettings(db)).p1.name).toBe('Finapt');
+    const st = await runTool('update_settings', { theme: 'light' }, ctx());
+    expect(st.did).toEqual(['Switched to light theme']);
+    expect((await getSettings(db)).theme).toBe('light');
 
     const ui = await runTool('desk_action', { action: 'open', window: 'alarms' }, ctx());
     expect(ui.ui).toEqual([{ action: 'open', window: 'alarms' }]);
     expect((await runTool('desk_action', { action: 'open' }, ctx())).isError).toBe(true);
+  });
+
+  it('makes, renames, recolours, reorders and deletes project folders', async () => {
+    const made = await runTool('add_project', { name: '  Portfolio   site ' }, ctx());
+    expect(made.isError).toBeFalsy();
+    expect(made.did).toEqual(['Made a new project folder “Portfolio site”']);
+    const id = (made.result as { id: string }).id;
+    expect(id).toMatch(/^p/);
+    // It opens, and takes the next unused colour.
+    expect(made.ui).toEqual([{ action: 'open', window: id }]);
+    expect(made.changed?.projects?.[0]).toMatchObject({ name: 'Portfolio site', color: '#4cc9f0', position: 2 });
+    expect((await runTool('add_project', { name: 'portfolio SITE' }, ctx())).isError).toBe(true);
+
+    // By id or by name; colour names work.
+    const r = await runTool('update_project', { id: 'project one', name: 'Finapt', color: 'green', append_notes: 'Launch in Dec' }, ctx());
+    expect(r.did).toEqual(['Renamed “project one” to “Finapt”', 'Recoloured “Finapt”', 'Updated “Finapt” notes']);
+    expect((await liveProjects(db)).find((p) => p.id === 'p1')).toMatchObject({ name: 'Finapt', color: '#2fd06a', notes: 'Launch in Dec' });
+    expect((await runTool('update_project', { id: id, color: 'sparkly' }, ctx())).isError).toBe(true);
+
+    await runTool('update_project', { id, position: 0 }, ctx());
+    expect((await liveProjects(db)).map((p) => p.id)).toEqual([id, 'p1', 'p2']);
+
+    // Items can be filed into it by id or name; an unknown folder is an error, not a silent "no project".
+    const add = await runTool('add_items', { items: [{ type: 'task', title: 'Case study', project: 'Portfolio site' }] }, ctx());
+    expect(add.changed?.items?.[0].project).toBe(id);
+    expect((await runTool('add_items', { items: [{ type: 'task', title: 'x', project: 'p9' }] }, ctx())).isError).toBe(true);
+    expect((await runTool('start_timer', { project: 'nope' }, ctx())).isError).toBe(true);
+
+    // Folders open like any window, by id or name.
+    expect((await runTool('desk_action', { action: 'open', window: 'finapt' }, ctx())).ui).toEqual([{ action: 'open', window: 'p1' }]);
+    expect((await runTool('desk_action', { action: 'open', window: 'p9' }, ctx())).isError).toBe(true);
+
+    const del = await runTool('delete_project', { id }, ctx());
+    expect(del.did).toEqual(['Deleted the folder “Portfolio site”']);
+    expect(del.ui).toEqual([{ action: 'close', window: id }]);
+    expect((await liveProjects(db)).map((p) => p.id)).toEqual(['p1', 'p2']);
+    // Its items stay.
+    expect((await liveItems(db)).find((x) => x.title === 'Case study')).toBeTruthy();
   });
 
   it('rejects bad input without writing anything', async () => {

@@ -1,12 +1,12 @@
 'use client';
 
-import type { Alarm, ChatInfo, ChatMessage, Item, Note, Settings, TimeEntry } from '@/lib/shared/types';
+import type { Alarm, ChatInfo, ChatMessage, Item, Note, Project, Settings, TimeEntry } from '@/lib/shared/types';
 import { closeWin, loadChatMessages, lockNow, openWin, receiveRecords, receiveSettings, rememberChat, showDesktop, toast } from './actions';
 import { call } from './api';
 import { snd } from './sound';
 import { S, setDesk, type WinKey } from './store';
 
-type Changed = { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; settings?: Settings };
+type Changed = { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; projects?: Project[]; settings?: Settings };
 type PlannerEvent =
   | { type: 'text'; text: string }
   | ({ type: 'changed' } & Changed)

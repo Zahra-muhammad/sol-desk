@@ -245,14 +245,18 @@ describe('sync over HTTP', () => {
     const cookie = await setUpPassword();
     const s0 = await (await stateRoute.GET(req('/api/state', { cookie }))).json();
     const a = makeItem({ title: 'from laptop' });
-    const pushed = await syncRoute.POST(req('/api/sync', { method: 'POST', cookie, body: { items: [a], settings: { p1Name: '  Atlas  ' } } }));
+    const p1 = s0.projects.find((p: { id: string }) => p.id === 'p1');
+    const renamed = { ...p1, name: '  Atlas  ', updatedAt: new Date(Date.parse(p1.updatedAt) + 1000).toISOString() };
+    const pushed = await syncRoute.POST(req('/api/sync', { method: 'POST', cookie, body: { items: [a], projects: [renamed], settings: { theme: 'light' } } }));
     expect(pushed.status).toBe(200);
     const body = await pushed.json();
     expect(body.items[0].title).toBe('from laptop');
-    expect(body.settings.p1.name).toBe('Atlas');
+    expect(body.projects[0].name).toBe('Atlas');
+    expect(body.settings.theme).toBe('light');
 
     const d1 = await (await syncRoute.GET(req('/api/sync?since=' + s0.cursor, { cookie }))).json();
     expect(d1.items.map((x: { id: string }) => x.id)).toContain(a.id);
+    expect(d1.projects.find((p: { id: string }) => p.id === 'p1').name).toBe('Atlas');
 
     const t = new Date(Date.parse(a.updatedAt) + 1000).toISOString();
     await syncRoute.POST(req('/api/sync', { method: 'POST', cookie, body: { items: [{ ...a, deletedAt: t, updatedAt: t }] } }));
@@ -274,7 +278,7 @@ describe('sync over HTTP', () => {
     const backup = await r.json();
     await db.delete(items);
     const imp = await backupRoute.POST(req('/api/backup', { method: 'POST', cookie, body: backup }));
-    expect(await imp.json()).toEqual({ items: 1, entries: 0, notes: 0, alarms: 0, skipped: 0 });
+    expect(await imp.json()).toEqual({ items: 1, entries: 0, notes: 0, alarms: 0, projects: 2, skipped: 0 });
     const st = await (await stateRoute.GET(req('/api/state', { cookie }))).json();
     expect(st.items.map((x: { title: string }) => x.title)).toEqual(['backed up']);
   });

@@ -33,16 +33,21 @@ export const running = (entries: TimeEntry[]) =>
 export const startedOn = (entries: TimeEntry[], day: string) =>
   entries.filter((e) => !e.deletedAt && iso(new Date(e.startedAt)) === day).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 
+/** Milliseconds per project id, plus `none` for time with no (or a deleted) project. */
 export type ProjectTotals = Record<ProjectKey | 'none', number>;
 
-/** Tracked time per project for entries starting at or after `from`. */
-export function totals(entries: TimeEntry[], from: Date, now = Date.now()): { total: number; byProject: ProjectTotals } {
-  const byProject: ProjectTotals = { p1: 0, p2: 0, none: 0 };
+/**
+ * Tracked time per project for entries starting at or after `from`.
+ * With `known`, time filed under a project that no longer exists counts as `none`.
+ */
+export function totals(entries: TimeEntry[], from: Date, now = Date.now(), known?: Set<string>): { total: number; byProject: ProjectTotals } {
+  const byProject: ProjectTotals = { none: 0 };
   let total = 0;
   for (const e of entries) {
     if (e.deletedAt || Date.parse(e.startedAt) < from.getTime()) continue;
     const ms = entryMs(e, now);
-    byProject[e.project ?? 'none'] += ms;
+    const k = e.project && (!known || known.has(e.project)) ? e.project : 'none';
+    byProject[k] = (byProject[k] ?? 0) + ms;
     total += ms;
   }
   return { total, byProject };

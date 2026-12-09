@@ -15,7 +15,8 @@ export const items = pgTable(
     /** HH:MM. */
     time: text('time'),
     dur: integer('dur').notNull().default(0),
-    project: text('project', { enum: ['p1', 'p2'] }),
+    /** A project folder id (projects.id), or null. Not a foreign key: a deleted folder's items just show no project. */
+    project: text('project'),
     done: boolean('done').notNull().default(false),
     doneAt: tz('done_at'),
     /** "Any time that month". */
@@ -34,7 +35,6 @@ export const items = pgTable(
     index('items_synced_at_idx').on(t.syncedAt),
     index('items_date_idx').on(t.date),
     check('items_type_check', sql`${t.type} in ('task', 'event', 'meeting')`),
-    check('items_project_check', sql`${t.project} is null or ${t.project} in ('p1', 'p2')`),
     check('items_time_check', sql`${t.time} is null or ${t.time} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
   ],
 );
@@ -45,7 +45,7 @@ export const timeEntries = pgTable(
   {
     id: text('id').primaryKey(),
     label: text('label').notNull().default(''),
-    project: text('project', { enum: ['p1', 'p2'] }),
+    project: text('project'),
     startedAt: tz('started_at').notNull(),
     endedAt: tz('ended_at'),
     createdAt: tz('created_at').notNull().defaultNow(),
@@ -56,7 +56,6 @@ export const timeEntries = pgTable(
   (t) => [
     index('time_entries_synced_at_idx').on(t.syncedAt),
     index('time_entries_started_at_idx').on(t.startedAt),
-    check('time_entries_project_check', sql`${t.project} is null or ${t.project} in ('p1', 'p2')`),
   ],
 );
 
@@ -91,6 +90,23 @@ export const alarms = pgTable(
   (t) => [index('alarms_synced_at_idx').on(t.syncedAt), index('alarms_at_idx').on(t.at)],
 );
 
+/** Project folders. 'p1' and 'p2' are the original two; more can be made from the desk or by the planner. Same newest-wins / soft-delete rules as items. */
+export const projects = pgTable(
+  'projects',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull().default('untitled'),
+    notes: text('notes').notNull().default(''),
+    color: text('color').notNull().default('#ffc93c'),
+    position: integer('position').notNull().default(0),
+    createdAt: tz('created_at').notNull().defaultNow(),
+    updatedAt: tz('updated_at').notNull().defaultNow(),
+    deletedAt: tz('deleted_at'),
+    syncedAt: tz('synced_at').notNull().defaultNow(),
+  },
+  (t) => [index('projects_synced_at_idx').on(t.syncedAt)],
+);
+
 /** Articles saved from feed.app, with their cleaned HTML so they stay readable even if the post goes away. */
 export const savedArticles = pgTable(
   'saved_articles',
@@ -113,11 +129,13 @@ export const savedArticles = pgTable(
   (t) => [index('saved_articles_saved_at_idx').on(t.savedAt)],
 );
 
-/** One row: project names and notes, theme, sound. */
+/** One row: theme, sound. */
 export const settings = pgTable(
   'settings',
   {
     id: integer('id').primaryKey().default(1),
+    // Legacy: the first two project folders lived here before the projects table. Copied into it by
+    // migration 0008 and no longer read; kept so a deployment still running older code keeps working.
     p1Name: text('p1_name').notNull().default('project one'),
     p1Notes: text('p1_notes').notNull().default(''),
     p2Name: text('p2_name').notNull().default('project two'),

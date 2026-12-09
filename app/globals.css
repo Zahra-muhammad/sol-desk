@@ -120,7 +120,6 @@ textarea.in{height:auto;min-height:70px;padding:9px 11px;resize:vertical;line-he
 .key.on{transform:translateY(2px);box-shadow:0 0 0 1px #1c8f47,0 0 10px rgba(47,208,106,.45);background:var(--ok)}
 .key.on::after{content:"";width:9px;height:5px;border:2px solid #052;border-top:0;border-right:0;transform:rotate(-45deg) translate(1px,-1px)}
 .pj{font-size:11px;padding:2px 7px;border-radius:99px;flex:none;white-space:nowrap;color:#111;font-weight:600;max-width:110px;overflow:hidden;text-overflow:ellipsis}
-.pj.p1{background:var(--p1)}.pj.p2{background:var(--p2)}
 .due{font-size:11px;color:var(--mut);flex:none;white-space:nowrap}.due.late{color:var(--mt-ink)}
 .empty{color:var(--mut);font-size:13px;padding:10px 0;margin:0}
 .seg{display:inline-flex;background:var(--chip);border-radius:8px;padding:3px;gap:2px;box-shadow:0 0 0 1px var(--line) inset;flex-wrap:wrap}
@@ -140,7 +139,7 @@ textarea.in{height:auto;min-height:70px;padding:9px 11px;resize:vertical;line-he
 .dc.sl{box-shadow:0 0 0 2px var(--ink) inset}
 .dc .n{align-self:flex-start;font-weight:600}
 .dc i{height:4px;border-radius:2px;background:var(--faint);display:block}
-.dc i.event{background:var(--ev)}.dc i.meeting{background:var(--mt)}.dc i.p1{background:var(--p1)}.dc i.p2{background:var(--p2)}
+.dc i.event{background:var(--ev)}.dc i.meeting{background:var(--mt)}
 .dc em{font-style:normal;font-size:10px;color:var(--mut)}
 .split{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:18px}
 
@@ -156,6 +155,10 @@ textarea.in{height:auto;min-height:70px;padding:9px 11px;resize:vertical;line-he
 
 /* project */
 .pname{font-size:22px;font-weight:700;letter-spacing:-.02em;border:0;background:none;outline:none;width:100%;padding:0;margin-bottom:6px}
+.phead{display:flex;align-items:center;gap:8px}.phead .pname{flex:1;min-width:0}
+.pcolor{flex:none;width:26px;height:26px;padding:0;border:0;border-radius:50%;background:none;cursor:pointer;margin-bottom:6px}
+.pcolor::-webkit-color-swatch-wrapper{padding:0}.pcolor::-webkit-color-swatch{border:1px solid var(--line);border-radius:50%}.pcolor::-moz-color-swatch{border:1px solid var(--line);border-radius:50%}
+.pjsel{height:30px;padding:0 8px;font-size:12.5px;width:auto;max-width:180px}
 .meter{height:10px;border-radius:99px;background:var(--chip);overflow:hidden;box-shadow:0 0 0 1px var(--line) inset;margin:6px 0 4px}
 .meter i{display:block;height:100%;border-radius:99px;transition:width .4s}
 

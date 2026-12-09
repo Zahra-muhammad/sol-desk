@@ -4,9 +4,15 @@ import { quickAdd } from '@/lib/shared/quickAdd';
 // Tuesday 17 Nov 2026, 10:00 local
 const NOW = new Date(2026, 10, 17, 10, 0);
 
+const FOLDERS = [
+  { id: 'p1', name: 'project one' },
+  { id: 'p2', name: 'project two' },
+  { id: 'pxyz', name: 'Portfolio Site' },
+];
+
 describe('quick add', () => {
   it('“call Ali tomorrow 3pm #1” → meeting tomorrow 15:00 in project one', () => {
-    expect(quickAdd('call Ali tomorrow 3pm #1', NOW)).toMatchObject({ type: 'meeting', title: 'call Ali', date: '2026-11-18', time: '15:00', project: 'p1', dur: 30 });
+    expect(quickAdd('call Ali tomorrow 3pm #1', NOW, FOLDERS)).toMatchObject({ type: 'meeting', title: 'call Ali', date: '2026-11-18', time: '15:00', project: 'p1', dur: 30 });
   });
 
   it('“gym 7am” → event today 07:00', () => {
@@ -14,7 +20,7 @@ describe('quick add', () => {
   });
 
   it('“send invoice fri #2” → to-do on Friday in project two', () => {
-    expect(quickAdd('send invoice fri #2', NOW)).toMatchObject({ type: 'task', title: 'send invoice', date: '2026-11-20', time: null, project: 'p2' });
+    expect(quickAdd('send invoice fri #2', NOW, FOLDERS)).toMatchObject({ type: 'task', title: 'send invoice', date: '2026-11-20', time: null, project: 'p2' });
   });
 
   it('understands “next fri”, dd/mm, 15:00 and plain to-dos', () => {
@@ -25,7 +31,15 @@ describe('quick add', () => {
   });
 
   it('does not mistake plain numbers or words for projects or days', () => {
-    expect(quickAdd('buy 1 milk', NOW)).toMatchObject({ project: null, title: 'buy 1 milk' });
+    expect(quickAdd('buy 1 milk', NOW, FOLDERS)).toMatchObject({ project: null, title: 'buy 1 milk' });
     expect(quickAdd('fix monitor', NOW)).toMatchObject({ date: null, title: 'fix monitor' });
+  });
+
+  it('#3, #name and unknown tags', () => {
+    expect(quickAdd('case study #3', NOW, FOLDERS)).toMatchObject({ title: 'case study', project: 'pxyz' });
+    expect(quickAdd('case study #portfoliosite fri', NOW, FOLDERS)).toMatchObject({ title: 'case study', project: 'pxyz', date: '2026-11-20' });
+    // A tag that is no folder stays in the title.
+    expect(quickAdd('fix bug #urgent', NOW, FOLDERS)).toMatchObject({ title: 'fix bug #urgent', project: null });
+    expect(quickAdd('fix bug #9', NOW, FOLDERS)).toMatchObject({ project: null });
   });
 });

@@ -3,15 +3,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  ICONS,
-  W,
   clearDone,
   closeWin,
+  deskIcons,
   downloadBackup,
   iconLabel,
   importBackup,
   lockNow,
   newItem,
+  newProject,
   openWin,
   restoreWin,
   showDesktop,
@@ -20,9 +20,11 @@ import {
   topWin,
   undoDelete,
   unmaxAll,
+  wdef,
   wname,
 } from '@/lib/client/actions';
 import { ask } from '@/lib/client/chat';
+import { useProjects } from '@/lib/client/hooks';
 import { snd } from '@/lib/client/sound';
 import { S, setDesk, useDesk, type WinKey } from '@/lib/client/store';
 import { DesktopIcon, Glyph, LockIcon, MailIcon, SpeakerOff, SpeakerOn, StartIcon, SunIcon, Thumb } from './Glyphs';
@@ -89,7 +91,8 @@ function Menu({ id, label, ready, children }: { id: string; label: string; ready
 export function MenuBar({ ready }: { ready: boolean }) {
   const locked = useDesk((s) => s.locked);
   const soundOn = useDesk((s) => s.settings.sound);
-  const settings = useDesk((s) => s.settings);
+  const projects = useDesk((s) => s.projects);
+  const icons = deskIcons(useProjects());
   const open = useDesk((s) => s.open);
   const file = useRef<HTMLInputElement>(null);
 
@@ -104,6 +107,9 @@ export function MenuBar({ ready }: { ready: boolean }) {
         </button>
         <button type="button" onClick={guard(() => newItem('meeting'))}>
           New meeting
+        </button>
+        <button type="button" onClick={guard(() => newProject())}>
+          New project folder
         </button>
         <hr />
         <button type="button" onClick={guard(() => void downloadBackup())}>
@@ -138,13 +144,13 @@ export function MenuBar({ ready }: { ready: boolean }) {
         </button>
       </Menu>
       <Menu id="view" label="View" ready={ready}>
-        {ICONS.map(([k]) => (
+        {icons.map((k) => (
           <button
             key={k}
             type="button"
             onClick={guard(() => (S().open.includes(k) ? closeWin(k) : openWin(k)))}
           >
-            {iconLabel(k, settings)}
+            {iconLabel(k, projects)}
             <kbd>{open.includes(k) ? '●' : ''}</kbd>
           </button>
         ))}
@@ -274,14 +280,15 @@ export function Clocks() {
 // ---------------------------------------------------------------- desktop icons
 
 export function DesktopIcons() {
-  const settings = useDesk((s) => s.settings);
+  const projects = useDesk((s) => s.projects);
+  const icons = deskIcons(useProjects());
   const top = useDesk((s) => s.stack[s.stack.length - 1]);
   return (
     <>
-      {ICONS.map(([k]) => (
-        <button key={k} type="button" className={`ic ${top === k ? 'sel' : ''}`} onClick={(e) => openFrom(k, e)}>
+      {icons.map((k) => (
+        <button key={k} type="button" className={`ic ${top === k ? 'sel' : ''}`} data-k={k} onClick={(e) => openFrom(k, e)}>
           <Thumb k={k} />
-          <span>{iconLabel(k, settings)}</span>
+          <span>{iconLabel(k, projects)}</span>
         </button>
       ))}
     </>
@@ -295,7 +302,7 @@ export function Taskbar({ ready }: { ready: boolean }) {
   const top = useDesk((s) => s.stack[s.stack.length - 1]);
   const startOpen = useDesk((s) => s.startOpen);
   // Joined into one string so the selector result is stable between renders.
-  const names = useDesk((s) => s.open.map((k) => wname(k, s.settings, s.items, s.editing)).join('\u0000'));
+  const names = useDesk((s) => s.open.map((k) => wname(k, s.projects, s.items, s.editing)).join('\u0000'));
   const locked = useDesk((s) => s.locked);
   const labels = names.split('\u0000');
   return (
@@ -331,7 +338,7 @@ export function Taskbar({ ready }: { ready: boolean }) {
                 if (e.detail === 0) requestAnimationFrame(() => document.getElementById('w-' + k)?.focus());
               }}
             >
-              <Glyph kind={W[k].icon} />
+              <Glyph kind={wdef(k).icon} />
               {labels[i]}
             </button>
           ))}
@@ -342,7 +349,8 @@ export function Taskbar({ ready }: { ready: boolean }) {
 
 export function StartMenu({ ready }: { ready: boolean }) {
   const open = useDesk((s) => s.startOpen);
-  const settings = useDesk((s) => s.settings);
+  const projects = useDesk((s) => s.projects);
+  const icons = deskIcons(useProjects());
   if (!ready) return <div id="startm" />;
   const go = (fn: () => void) => () => {
     setDesk({ startOpen: false });
@@ -363,6 +371,10 @@ export function StartMenu({ ready }: { ready: boolean }) {
         <span className="sw" style={{ background: 'var(--mt)', borderRadius: '50%' }} />
         Meeting
       </button>
+      <button type="button" onClick={go(() => (newProject(), snd('click')))}>
+        <span className="sw" style={{ background: 'var(--p1)', borderRadius: 2 }} />
+        Project folder
+      </button>
       <h4>Planner</h4>
       <button type="button" onClick={go(() => void ask('Plan my day'))}>
         Plan my day
@@ -371,10 +383,10 @@ export function StartMenu({ ready }: { ready: boolean }) {
         Plan my week
       </button>
       <h4>Open</h4>
-      {ICONS.map(([k]) => (
+      {icons.map((k) => (
         <button key={k} type="button" onClick={(e) => (setDesk({ startOpen: false }), openFrom(k, e))}>
           <Thumb k={k} style={{ width: 26, height: 21, borderRadius: 5 }} />
-          {iconLabel(k, settings)}
+          {iconLabel(k, projects)}
         </button>
       ))}
       <button type="button" onClick={go(showDesktop)}>

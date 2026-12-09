@@ -4,16 +4,17 @@ import { z } from 'zod';
 import { shiftDay, zonedParts } from '@/lib/shared/dates';
 import { uid } from '@/lib/shared/ids';
 import { fmtDur, totals } from '@/lib/shared/time';
-import type { Alarm, Item, Note, Settings, TimeEntry } from '@/lib/shared/types';
+import { findProject, sortProjects } from '@/lib/shared/projects';
+import type { Alarm, Item, Note, Project, Settings, TimeEntry } from '@/lib/shared/types';
 
 export const TIME_ZONE = 'Asia/Dubai';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
 
-export const SYSTEM_PROMPT = `You are the planning assistant inside Sol's personal desktop planner. Sol is a designer and frontend developer in Dubai who is working on two projects at once, and wants help planning days, weeks and months and remembering everything.
+export const SYSTEM_PROMPT = `You are the planning assistant inside Sol's personal desktop planner. Sol is a designer and frontend developer in Dubai who juggles several projects at once, and wants help planning days, weeks and months and remembering everything.
 
 Be a warm, direct planning coach. Keep answers short and scannable: a one-line take first, then a few bullets or a simple time-blocked schedule with one line per block (HH:MM – task). Work from the planner data below. Suggest realistic blocks with breaks, protect focus time, and point out clashes, overdue items and anything that looks forgotten. If something you need is missing, ask one short question.
 
-You can act on everything in the desk with your tools: calendar items (to-dos, events, meetings), alarms and countdowns, the time tracker, the notebook, project names and notes, the theme and sound, and which windows are open. Act when Sol asks you to do something, for example "add…", "move my 3pm to 5", "mark the invoice done", "set a timer till 4pm", "start tracking bazaar", "write a note…", "switch to light mode" or "open my notebook". When you propose a plan, offer to add it rather than adding it unasked. To change or delete something that already exists, use its id from the planner data, and never make up an id. If it isn't clear which thing Sol means, ask one short question instead of guessing. Only delete when Sol clearly asks. Only say you did something after the tool succeeded, and confirm it in one short line.
+You can act on everything in the desk with your tools: calendar items (to-dos, events, meetings), alarms and countdowns, the time tracker, the notebook, project folders (make new ones, rename them, recolour them, edit their notes, delete them), the theme and sound, and which windows are open. Act when Sol asks you to do something, for example "add…", "move my 3pm to 5", "mark the invoice done", "set a timer till 4pm", "start tracking bazaar", "write a note…", "make another project folder called Atlas", "switch to light mode" or "open my notebook". Sol wants changes made, not explained: when the request is clear enough, do it straight away with the tools instead of describing how Sol could do it. When you propose a plan, offer to add it rather than adding it unasked. To change or delete something that already exists, use its id from the planner data, and never make up an id. If it isn't clear which thing Sol means, ask one short question instead of guessing. Only delete when Sol clearly asks. Only say you did something after the tool succeeded, and confirm it in one short line.
 
 Alarms and the time tracker are different things. A timer that rings ("timer till 4pm", "25 minute timer", "remind me at 9", "wake me…") is set_alarm. Tracking how long Sol works on something ("start tracking", "clock in", "stop the timer" while tracking) is start_timer or stop_timer.
 
@@ -31,7 +32,8 @@ export const AddItemsIn = z.object({
         date: z.string().optional(),
         time: z.string().optional(),
         dur: z.number().optional(),
-        project: z.enum(['p1', 'p2', '']).optional(),
+        /** A project folder id or name, or '' for none. */
+        project: z.string().max(80).optional(),
         notes: z.string().max(5000).optional(),
       }),
     )
@@ -45,8 +47,8 @@ const validDay = (d?: string) => {
   return !Number.isNaN(t.getTime()) && t.toISOString().startsWith(d) ? d : null;
 };
 
-/** Turn validated tool input into planner items. */
-export function toolItemsToItems(input: z.infer<typeof AddItemsIn>, now = new Date()): Item[] {
+/** Turn validated tool input into planner items. `projects` resolves a folder given by id or name. */
+export function toolItemsToItems(input: z.infer<typeof AddItemsIn>, now = new Date(), projects: Project[] = []): Item[] {
   const stamp = now.toISOString();
   return input.items.map((x) => {
     const time = x.time && HM.test(x.time) && x.type !== 'task' ? x.time : null;
@@ -58,7 +60,7 @@ export function toolItemsToItems(input: z.infer<typeof AddItemsIn>, now = new Da
       date: validDay(x.date),
       time,
       dur,
-      project: x.project === 'p1' || x.project === 'p2' ? x.project : null,
+      project: x.project ? (findProject(projects, x.project)?.id ?? null) : null,
       done: false,
       doneAt: null,
       month: false,
@@ -81,18 +83,18 @@ export function plannerWindow(now = new Date(), tz = TIME_ZONE) {
 const oneLine = (s: string, n: number) => s.replace(/\s+/g, ' ').trim().slice(0, n);
 
 /** Time tracked in the last 7 days, per project, and any timer running now. */
-function timeLines(entries: TimeEntry[], settings: Settings, now: Date, tz: string): string {
+function timeLines(entries: TimeEntry[], projects: Project[], now: Date, tz: string): string {
   const from = now.getTime() - 7 * 864e5;
   const recent = entries.filter((e) => !e.deletedAt && Date.parse(e.startedAt) >= from);
-  const { total, byProject } = totals(recent, new Date(from), now.getTime());
+  const { total, byProject } = totals(recent, new Date(from), now.getTime(), new Set(projects.map((p) => p.id)));
   const run = recent.find((e) => !e.endedAt) ?? entries.find((e) => !e.endedAt && !e.deletedAt);
+  const name = (id: string | null) => projects.find((p) => p.id === id)?.name;
   const parts = [
-    byProject.p1 && `${settings.p1.name} ${fmtDur(byProject.p1)}`,
-    byProject.p2 && `${settings.p2.name} ${fmtDur(byProject.p2)}`,
+    ...projects.filter((p) => byProject[p.id]).map((p) => `${p.name} ${fmtDur(byProject[p.id])}`),
     byProject.none && `no project ${fmtDur(byProject.none)}`,
   ].filter(Boolean);
   const runLine = run
-    ? `\nTimer running now: "${oneLine(run.label, 100) || 'no label'}"${run.project ? ` (${settings[run.project].name})` : ''} since ${zonedParts(new Date(run.startedAt), tz).time}.`
+    ? `\nTimer running now: "${oneLine(run.label, 100) || 'no label'}"${name(run.project) ? ` (${name(run.project)})` : ''} since ${zonedParts(new Date(run.startedAt), tz).time}.`
     : '';
   return `Time tracked in the last 7 days: ${total ? `${fmtDur(total)} — ${parts.join(', ')}` : 'none yet'}.${runLine}`;
 }
@@ -118,18 +120,16 @@ export function contextBlock(
   items: Item[],
   settings: Settings,
   now = new Date(),
-  extra: { entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; tz?: string } = {},
+  extra: { entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; projects?: Project[]; tz?: string } = {},
 ): string {
   const tz = extra.tz ?? TIME_ZONE;
+  const projects = sortProjects(extra.projects ?? []);
   const w = plannerWindow(now, tz);
   const noteRows = (extra.notes ?? [])
     .slice(0, 10)
     .map((n) => `- [${n.id}] ${oneLine(n.title, 100) || 'Untitled'}: ${oneLine(n.body, 300) || '(empty)'}`);
-  const pn = (p: Item['project']) => (p === 'p1' ? settings.p1.name : p === 'p2' ? settings.p2.name : '-');
-  const proj = (k: 'p1' | 'p2') => {
-    const s = settings[k];
-    return `${k} = "${s.name}"${s.notes.trim() ? ` (notes: ${oneLine(s.notes, 600)})` : ''}`;
-  };
+  const pn = (p: Item['project']) => projects.find((x) => x.id === p)?.name ?? '-';
+  const projectRows = projects.map((p) => `- [${p.id}] "${oneLine(p.name, 80)}" colour ${p.color}${p.notes.trim() ? ` — notes: ${oneLine(p.notes, 600)}` : ''}`);
   const rows = items
     .slice(0, 150)
     .map((x) =>
@@ -147,11 +147,13 @@ export function contextBlock(
     );
   return `--- Planner data ---
 Now: ${w.weekday} ${w.day} ${w.time} (Sol's time zone: ${tz}).
-Projects: ${proj('p1')}; ${proj('p2')}. Theme: ${settings.theme}. Sound: ${settings.sound ? 'on' : 'off'}.
+Theme: ${settings.theme}. Sound: ${settings.sound ? 'on' : 'off'}.
+Project folders (id, name, colour, notes) — each is a folder on the desk and a window you can open by its id:
+${projectRows.join('\n') || '(no project folders)'}
 Items from ${w.from} to ${w.to}, plus undated ones and anything finished in the last 7 days
 (id | type | date | time | minutes | project | status | title | details):
 ${rows.join('\n') || '(nothing planned yet)'}
-${timeLines(extra.entries ?? [], settings, now, tz)}
+${timeLines(extra.entries ?? [], projects, now, tz)}
 Alarms and countdowns:
 ${alarmLines(extra.alarms ?? [], now, tz) || '(none set)'}
 Notebook (most recently edited first):

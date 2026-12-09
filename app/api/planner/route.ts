@@ -3,7 +3,7 @@ import { validTimeZone } from '@/lib/shared/alarm';
 import { handle, json, requireSession } from '@/lib/server/http';
 import { DEFAULT_MODEL, SYSTEM_PROMPT, TIME_ZONE, contextBlock, fallbackParams, plannerWindow } from '@/lib/server/planner';
 import { TOOLS, runTool, type ToolOutcome } from '@/lib/server/plannerTools';
-import { addChat, chatTitle, createChat, getChatInfo, getSettings, listChat, liveAlarms, liveEntries, liveNotes, plannerItems, renameChat } from '@/lib/server/repo';
+import { addChat, chatTitle, createChat, getChatInfo, getSettings, listChat, liveAlarms, liveEntries, liveNotes, liveProjects, plannerItems, renameChat } from '@/lib/server/repo';
 import { PlannerIn } from '@/lib/server/validate';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +25,7 @@ function friendly(err: unknown, model: string): string {
 /**
  * planner.chat — streams the reply as server-sent events:
  *   {type:'text', text}                 a piece of the reply
- *   {type:'changed', items?, entries?, notes?, alarms?, settings?}
+ *   {type:'changed', items?, entries?, notes?, alarms?, projects?, settings?}
  *                                       records the planner just changed (the desk updates live)
  *   {type:'ui', action, window?}        open/close a window, show desktop, lock
  *   {type:'done', user, assistant, chat}  the saved chat messages and their chat
@@ -53,6 +53,7 @@ export const POST = handle(async (req: Request) => {
   const entries = await liveEntries(db, 7);
   const notebook = (await liveNotes(db)).slice(0, 10);
   const alarmList = await liveAlarms(db);
+  const projectList = await liveProjects(db);
 
   // History as plain text turns; it must start with a user turn.
   const past: Anthropic.Beta.BetaMessageParam[] = history.map((m) => ({ role: m.role, content: m.content || '…' }));
@@ -60,7 +61,7 @@ export const POST = handle(async (req: Request) => {
   const messages: Anthropic.Beta.BetaMessageParam[] = [...past, { role: 'user', content: message }];
   const system: Anthropic.Beta.BetaTextBlockParam[] = [
     { type: 'text', text: SYSTEM_PROMPT },
-    { type: 'text', text: contextBlock(items, settings, new Date(), { entries, notes: notebook, alarms: alarmList, tz }) },
+    { type: 'text', text: contextBlock(items, settings, new Date(), { entries, notes: notebook, alarms: alarmList, projects: projectList, tz }) },
   ];
 
   const client = new Anthropic();
