@@ -547,6 +547,8 @@ export function deleteProject(id: string) {
 // ---------------------------------------------------------------- settings
 
 const PATCH_TO: Record<keyof SettingsPatch, (s: Settings, v: never) => Settings> = {
+  css: (s, v) => ({ ...s, css: v }),
+  deskWord: (s, v) => ({ ...s, deskWord: v }),
   theme: (s, v) => ({ ...s, theme: v }),
   sound: (s, v) => ({ ...s, sound: v }),
 };
@@ -570,6 +572,16 @@ export function patchSettings(p: SettingsPatch, debounce = false) {
   for (const k of Object.keys(p) as (keyof SettingsPatch)[]) {
     debounced('settings.' + k, () => engine?.queueSettings({ [k]: S().settings[k] } as SettingsPatch));
   }
+}
+
+/** View → Reset custom look: drop the planner's CSS and bring back "sol.". */
+export function resetLook() {
+  const s = S().settings;
+  if (!s.css && s.deskWord === 'sol.') return;
+  if (!window.confirm('Remove the custom look (colours and styles the planner added) and bring back the original desk?')) return;
+  patchSettings({ css: '', deskWord: 'sol.' });
+  toast('Custom look removed');
+  snd('click');
 }
 
 export function applyTheme(t: Theme) {

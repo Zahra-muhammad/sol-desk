@@ -48,6 +48,10 @@ export type Theme = 'dark' | 'light';
 export interface Settings {
   theme: Theme;
   sound: boolean;
+  /** Extra CSS that restyles the desk (written by the planner), already cleaned. '' = none. */
+  css: string;
+  /** The big ASCII word behind the windows. */
+  deskWord: string;
   updatedAt: string;
 }
 
@@ -55,6 +59,8 @@ export interface Settings {
 export interface SettingsPatch {
   theme?: Theme;
   sound?: boolean;
+  css?: string;
+  deskWord?: string;
 }
 
 /** One planner conversation. */
@@ -222,5 +228,7 @@ export interface Backup {
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   sound: true,
+  css: '',
+  deskWord: 'sol.',
   updatedAt: new Date(0).toISOString(),
 };

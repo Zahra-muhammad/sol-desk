@@ -4,13 +4,14 @@ import { z } from 'zod';
 import { zonedToUtc } from '@/lib/shared/alarm';
 import { shiftDay, zonedParts } from '@/lib/shared/dates';
 import { uid } from '@/lib/shared/ids';
+import { MAX_CSS, cleanCss, cleanWord } from '@/lib/shared/look';
 import { MAX_PROJECTS, findProject, newProjectId, nextColor, nextPosition, toHex } from '@/lib/shared/projects';
 import { fmtDur } from '@/lib/shared/time';
 import { WINDOW_KEYS, type Alarm, type Item, type Note, type Project, type Settings, type SettingsPatch, type TimeEntry } from '@/lib/shared/types';
 import type { DB } from './db/client';
 import { alarms, items, notes, timeEntries } from './db/schema';
 import { AddItemsIn, toolItemsToItems } from './planner';
-import { liveProjects, patchSettings, pushAlarms, pushEntries, pushItems, pushNotes, pushProjects, toAlarm, toEntry, toItem, toNote } from './repo';
+import { getSettings, liveProjects, patchSettings, pushAlarms, pushEntries, pushItems, pushNotes, pushProjects, toAlarm, toEntry, toItem, toNote } from './repo';
 
 export interface ToolCtx {
   db: DB;
@@ -24,7 +25,7 @@ export interface ToolOutcome {
   result: unknown;
   isError?: boolean;
   changed?: { items?: Item[]; entries?: TimeEntry[]; notes?: Note[]; alarms?: Alarm[]; projects?: Project[]; settings?: Settings };
-  ui?: { action: 'open' | 'close' | 'lock' | 'desktop'; window?: string }[];
+  ui?: { action: 'open' | 'close' | 'lock' | 'desktop' | 'place'; window?: string; x?: number; y?: number; w?: number; h?: number }[];
   did?: string[];
   /** New calendar items (for "✓ Added n to your calendar"). */
   added?: number;
@@ -141,18 +142,35 @@ export const TOOLS = [
     { id: s('Project folder id') },
     ['id'],
   ),
-  tool('update_settings', 'Switch light/dark theme, or turn sound on/off.', {
+  tool(
+    'set_custom_css',
+    'Restyle anything on the desk with CSS: colours, sizes, fonts, borders, highlighting particular days or items, hiding things. ' +
+      'The CSS is added after the desk\'s own styles (see the UI map in your instructions for selectors and colour variables). ' +
+      'mode "append" adds rules to the current custom CSS (the usual choice); "replace" swaps all of it (use "" to remove every custom style). ' +
+      'url(), @import and backslash escapes are removed, so no images or web fonts from elsewhere.',
+    {
+      css: s('CSS rules'),
+      mode: { type: 'string', enum: ['append', 'replace'], description: 'append (default) or replace' },
+    },
+    ['css'],
+  ),
+  tool('update_settings', 'Switch light/dark theme, turn sound on/off, or change the big ASCII word behind the windows (default "sol.").', {
     theme: { type: 'string', enum: ['dark', 'light'] },
     sound: { type: 'boolean' },
+    desk_word: s('The word drawn in ASCII on the desk, up to 16 characters'),
   }),
   tool(
     'desk_action',
-    'Do something on the desk screen: open or close a window, show the desktop, or lock the screen.',
+    'Do something on the desk screen: open, close or place (move/resize) a window, show the desktop, or lock the screen.',
     {
-      action: { type: 'string', enum: ['open', 'close', 'show_desktop', 'lock'] },
+      action: { type: 'string', enum: ['open', 'close', 'place', 'show_desktop', 'lock'] },
       window: s(
         'A window: today, calendar, meetings, todo (to-do list), future, chat (this planner), timer (time tracker), notes (notebook), alarms, activity (activity graph), feed (Substack reader) — or a project folder id to open that folder',
       ),
+      x: { type: 'number', description: 'place: left edge in px from the desk\'s left' },
+      y: { type: 'number', description: 'place: top edge in px from the desk\'s top' },
+      width: { type: 'number', description: 'place: width in px (300 or more)' },
+      height: { type: 'number', description: 'place: height in px (220 or more)' },
     },
     ['action'],
   ),
@@ -215,11 +233,20 @@ const In = {
     position: z.number().min(0).max(1000).optional(),
   }),
   delete_project: z.object({ id: z.string().min(1).max(80) }),
+  set_custom_css: z.object({ css: z.string().max(MAX_CSS * 2), mode: z.enum(['append', 'replace']).optional() }),
   update_settings: z.object({
     theme: z.enum(['dark', 'light']).optional(),
     sound: z.boolean().optional(),
+    desk_word: z.string().max(200).optional(),
   }),
-  desk_action: z.object({ action: z.enum(['open', 'close', 'show_desktop', 'lock']), window: z.string().max(80).optional() }),
+  desk_action: z.object({
+    action: z.enum(['open', 'close', 'place', 'show_desktop', 'lock']),
+    window: z.string().max(80).optional(),
+    x: z.number().min(-2000).max(10000).optional(),
+    y: z.number().min(-2000).max(10000).optional(),
+    width: z.number().min(0).max(10000).optional(),
+    height: z.number().min(0).max(10000).optional(),
+  }),
 };
 
 // ---------------------------------------------------------------- helpers
@@ -490,6 +517,22 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
       };
     }
 
+    case 'set_custom_css': {
+      const p = In.set_custom_css.safeParse(input);
+      if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
+      const before = (await getSettings(db)).css;
+      const add = cleanCss(p.data.css);
+      const next = p.data.mode === 'replace' ? add : cleanCss(before ? before + '\n' + add : add);
+      if (next.length >= MAX_CSS) return fail(`That would make the custom CSS longer than ${MAX_CSS} characters. Replace it with a shorter version instead.`);
+      const after = await patchSettings(db, { css: next });
+      const did = !next ? 'Removed the custom look' : p.data.mode === 'replace' ? 'Restyled the desk' : 'Updated the desk’s look';
+      return {
+        result: { ok: true, css_length: next.length, note: add !== p.data.css.trim() ? 'Some parts were removed (url(), @import or escapes are not allowed).' : undefined },
+        changed: { settings: after },
+        did: [did],
+      };
+    }
+
     case 'update_settings': {
       const p = In.update_settings.safeParse(input);
       if (!p.success) return fail('Invalid input: ' + p.error.issues[0]?.message);
@@ -497,6 +540,7 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
       const did: string[] = [];
       if (p.data.theme) (patch.theme = p.data.theme), did.push(`Switched to ${p.data.theme} theme`);
       if (p.data.sound !== undefined) (patch.sound = p.data.sound), did.push(`Sound ${p.data.sound ? 'on' : 'off'}`);
+      if (p.data.desk_word !== undefined) (patch.deskWord = cleanWord(p.data.desk_word)), did.push(`Desk word is now ${quote(patch.deskWord)}`);
       if (!did.length) return fail('Nothing to change.');
       const after = await patchSettings(db, patch);
       return { result: { ok: true }, changed: { settings: after }, did };
@@ -508,7 +552,7 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
       const { action } = p.data;
       let window = p.data.window;
       let label = window;
-      if (action === 'open' || action === 'close') {
+      if (action === 'open' || action === 'close' || action === 'place') {
         if (!window) return fail('Say which window.');
         if (!(WINDOW_KEYS as readonly string[]).includes(window)) {
           const folders = await liveProjects(db);
@@ -517,6 +561,16 @@ export async function runTool(name: string, input: unknown, ctx: ToolCtx): Promi
           window = f.id;
           label = f.name;
         }
+      }
+      if (action === 'place') {
+        const { x, y, width, height } = p.data;
+        if (x === undefined && y === undefined && width === undefined && height === undefined) return fail('Give x, y, width and/or height.');
+        const r = (n?: number, min = -1000) => (n === undefined ? undefined : Math.max(min, Math.round(n)));
+        return {
+          result: { ok: true },
+          ui: [{ action: 'place', window, x: r(x), y: r(y, 0), w: r(width, 300), h: r(height, 220) }],
+          did: [`Moved ${label}`],
+        };
       }
       const ui = action === 'show_desktop' ? ({ action: 'desktop' } as const) : action === 'lock' ? ({ action: 'lock' } as const) : { action, window };
       const did = action === 'lock' ? 'Locked the screen' : action === 'show_desktop' ? 'Showed the desktop' : `${action === 'open' ? 'Opened' : 'Closed'} ${label}`;

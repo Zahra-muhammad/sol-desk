@@ -247,12 +247,15 @@ describe('sync over HTTP', () => {
     const a = makeItem({ title: 'from laptop' });
     const p1 = s0.projects.find((p: { id: string }) => p.id === 'p1');
     const renamed = { ...p1, name: '  Atlas  ', updatedAt: new Date(Date.parse(p1.updatedAt) + 1000).toISOString() };
-    const pushed = await syncRoute.POST(req('/api/sync', { method: 'POST', cookie, body: { items: [a], projects: [renamed], settings: { theme: 'light' } } }));
+    const pushed = await syncRoute.POST(req('/api/sync', { method: 'POST', cookie, body: { items: [a], projects: [renamed], settings: { theme: 'light', css: '.a{color:red} .b{background:url(https://x.test/p.png)}' } } }));
     expect(pushed.status).toBe(200);
     const body = await pushed.json();
     expect(body.items[0].title).toBe('from laptop');
     expect(body.projects[0].name).toBe('Atlas');
     expect(body.settings.theme).toBe('light');
+    // Custom CSS is cleaned on the server too: nothing can be loaded from elsewhere.
+    expect(body.settings.css).toContain('.a{color:red}');
+    expect(body.settings.css).not.toContain('url(');
 
     const d1 = await (await syncRoute.GET(req('/api/sync?since=' + s0.cursor, { cookie }))).json();
     expect(d1.items.map((x: { id: string }) => x.id)).toContain(a.id);

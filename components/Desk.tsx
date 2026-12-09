@@ -21,6 +21,7 @@ import type { DeskState } from '@/lib/shared/types';
 import { AlarmRinger, NativeAlarmSync } from './AlarmsWin';
 import { Ascii } from './Ascii';
 import { DesktopIcons, MenuBar, RestorePill, StartMenu, Taskbar, Toast, XBig, hoverProps } from './Chrome';
+import { CustomLook } from './CustomLook';
 import { LockScreen } from './LockScreen';
 import { WindowFrame } from './WindowFrame';
 
@@ -171,6 +172,7 @@ export function Desk({ mode, initial, detail }: { mode: DeskMode; initial: DeskS
       <AlarmRinger />
       <NativeAlarmSync />
       <Toast />
+      <CustomLook />
     </>
   );
 }

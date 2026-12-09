@@ -129,7 +129,7 @@ export const savedArticles = pgTable(
   (t) => [index('saved_articles_saved_at_idx').on(t.savedAt)],
 );
 
-/** One row: theme, sound. */
+/** One row: theme, sound, the custom look and the desk word. */
 export const settings = pgTable(
   'settings',
   {
@@ -142,6 +142,10 @@ export const settings = pgTable(
     p2Notes: text('p2_notes').notNull().default(''),
     theme: text('theme', { enum: ['dark', 'light'] }).notNull().default('dark'),
     sound: boolean('sound').notNull().default(true),
+    /** Extra CSS the planner (or Sol) wrote to restyle the desk. Cleaned on the way in (no url(), @import or escapes). */
+    css: text('custom_css').notNull().default(''),
+    /** The big ASCII word behind the windows. */
+    deskWord: text('desk_word').notNull().default('sol.'),
     /** Last time a chat was deleted, so other devices drop it from their chat list. */
     chatClearedAt: tz('chat_cleared_at'),
     updatedAt: tz('updated_at').notNull().defaultNow(),

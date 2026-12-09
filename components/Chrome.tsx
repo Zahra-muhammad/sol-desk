@@ -13,6 +13,7 @@ import {
   newItem,
   newProject,
   openWin,
+  resetLook,
   restoreWin,
   showDesktop,
   toggleSound,
@@ -94,6 +95,7 @@ export function MenuBar({ ready }: { ready: boolean }) {
   const projects = useDesk((s) => s.projects);
   const icons = deskIcons(useProjects());
   const open = useDesk((s) => s.open);
+  const hasLook = useDesk((s) => !!s.settings.css || (s.settings.deskWord !== 'sol.' && !!s.settings.deskWord));
   const file = useRef<HTMLInputElement>(null);
 
   return (
@@ -161,6 +163,11 @@ export function MenuBar({ ready }: { ready: boolean }) {
         <button type="button" onClick={guard(toggleTheme)}>
           Light / dark
         </button>
+        {hasLook && (
+          <button type="button" onClick={guard(resetLook)}>
+            Reset custom look
+          </button>
+        )}
       </Menu>
       <Menu id="tools" label="Tools" ready={ready}>
         <button type="button" onClick={guard(() => void ask('Plan my day'))}>

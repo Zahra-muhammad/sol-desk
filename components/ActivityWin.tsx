@@ -139,6 +139,7 @@ export function ActivityWin() {
                   <i
                     key={d}
                     className={`l${level(sc, stats.max)} ${d === today ? 'td' : ''} ${d === shown ? 'sl' : ''}`}
+                    data-date={d}
                     title={`${sc} ${sc === 1 ? 'activity' : 'activities'} on ${longDay(d)}`}
                     onMouseEnter={() => setSel(d)}
                     onClick={() => setSel(d)}

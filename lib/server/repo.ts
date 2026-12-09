@@ -79,6 +79,8 @@ function toSettings(r: SettingsRow): Settings {
   return {
     theme: r.theme,
     sound: r.sound,
+    css: r.css,
+    deskWord: r.deskWord,
     updatedAt: r.updatedAt.toISOString(),
   };
 }
@@ -562,7 +564,7 @@ export async function exportAll(db: DB): Promise<Backup> {
     notes: (await db.select().from(notes).orderBy(asc(notes.createdAt))).map(toNote),
     alarms: (await db.select().from(alarms).orderBy(asc(alarms.at))).map(toAlarm),
     projects: (await db.select().from(projects).orderBy(asc(projects.position), asc(projects.createdAt))).map(toProject),
-    settings: { theme: st.theme, sound: st.sound },
+    settings: { theme: st.theme, sound: st.sound, css: st.css, deskWord: st.deskWord },
     chat,
     chats: await listChats(db),
     layout: await getLayout(db),
@@ -627,9 +629,11 @@ export async function importBackup(db: DB, raw: unknown): Promise<{ items: numbe
     notesIn = ok.length;
   }
 
-  const s = data.settings as { p1?: { name?: unknown; notes?: unknown }; p2?: { name?: unknown; notes?: unknown }; theme?: unknown; sound?: unknown } | undefined;
+  const s = data.settings as
+    | { p1?: { name?: unknown; notes?: unknown }; p2?: { name?: unknown; notes?: unknown }; theme?: unknown; sound?: unknown; css?: unknown; deskWord?: unknown }
+    | undefined;
   if (s && typeof s === 'object') {
-    const patch = SettingsPatchIn.safeParse({ theme: s.theme, sound: s.sound });
+    const patch = SettingsPatchIn.safeParse({ theme: s.theme, sound: s.sound, css: s.css, deskWord: s.deskWord });
     if (patch.success) await patchSettings(db, patch.data);
   }
 

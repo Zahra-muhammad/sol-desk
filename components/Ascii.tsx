@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { S, useDesk } from '@/lib/client/store';
+import { DEFAULT_WORD } from '@/lib/shared/look';
 
 const CH = ' .:-=+xX';
 
@@ -26,6 +28,9 @@ export function Ascii() {
     let green = '#62ff8d';
     let mono = '"JetBrains Mono",monospace';
     let sans = 'Inter,sans-serif';
+    // The word can be changed (by the planner); the custom look can recolour it through --ascii / --green.
+    let word = S().settings.deskWord || DEFAULT_WORD;
+    let css = S().settings.css;
 
     // Theme colours come from light-dark() tokens, so resolve them on a real element.
     const probe = document.createElement('span');
@@ -78,7 +83,6 @@ export function Ascii() {
       o.height = rows;
       const oc = o.getContext('2d');
       if (!oc || !cols || !rows) return;
-      const word = 'sol.';
       const fs = Math.min(rows * 0.62, ((cols * 0.55) / word.length) * 1.9);
       oc.fillStyle = '#000';
       oc.fillRect(0, 0, cols, rows);
@@ -150,11 +154,25 @@ export function Ascii() {
       draw();
     });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+    const unsub = useDesk.subscribe((s) => {
+      if ((s.settings.deskWord || DEFAULT_WORD) !== word) {
+        word = s.settings.deskWord || DEFAULT_WORD;
+        build();
+      } else if (s.settings.css !== css) {
+        css = s.settings.css;
+        // After the new <style> is on the page.
+        requestAnimationFrame(() => {
+          readColors();
+          draw();
+        });
+      }
+    });
 
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
       mo.disconnect();
+      unsub();
       clearTimeout(rT);
       desk.removeEventListener('pointermove', onMove);
       desk.removeEventListener('pointerleave', onLeave);

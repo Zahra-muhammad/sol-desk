@@ -1,6 +1,6 @@
 # sol — desk
 
-A private, desktop-style planner: calendar, meetings with notes, to-dos, two projects, a twelve-month look-ahead and an AI planning chat. It's for one person, sits behind a password, and saves every change to the server.
+A private, desktop-style planner: calendar, meetings with notes, to-dos, project folders, a twelve-month look-ahead and an AI planning chat that can change anything on the desk. It's for one person, sits behind a password, and saves every change to the server.
 
 `prototype/index.html` is the original single-file prototype. The app matches it, apart from the few changes listed at the end of this file.
 
@@ -51,8 +51,9 @@ The first visit shows **Choose a password**. Type a 4-number code twice (like a 
 The tables are:
 
 - `items`: to-dos, events and meetings, soft-deleted through `deleted_at`.
-- `settings`: project names and notes, theme and sound.
-- `chat_messages`: planner history.
+- `projects`: project folders (name, notes, colour, order), soft-deleted like items. Migration 0008 created `p1` and `p2` from the two folders that used to live in `settings`.
+- `settings`: theme, sound, the custom CSS the planner wrote and the ASCII desk word. Its old `p1_*` / `p2_*` columns are no longer read.
+- `chats` and `chat_messages`: planner conversations, one per task, and their messages.
 - `window_layout`: window positions and sizes, and which windows are open.
 - `auth`: the argon2id password hash.
 - `sessions`: login sessions.
@@ -153,24 +154,36 @@ You can also change the password while you're logged in: **Tools → Change pass
 - **Retry, then "Not saved".** If a save fails, it's retried once after 0.5–1 s. If that also fails, the today.md footer shows **Not saved** in red.
 - **Never dropped.** Unsaved changes are queued in IndexedDB, so they survive a refresh or a closed tab. They're sent again when the connection comes back, when the window regains focus, and every 30 s.
 - **Footer status:** **Saving…**, **All changes saved** or **Not saved**.
-- **Notes autosave** (meeting notes and project notes) 700 ms after you stop typing, when you leave the box, and before the page unloads.
+- **Notes autosave** (meeting notes and folder notes) 700 ms after you stop typing, when you leave the box, and before the page unloads.
 - **Delete is a soft delete** with a 4.5 s **Undo** toast. **Edit → Clear finished to-dos** can be undone the same way.
 - **Backup:**
   - **File → Download backup** saves everything as JSON.
   - **File → Import backup** restores a backup. Each item in the file replaces the copy with the same id, and deleted ones come back. Nothing else is removed.
   - The prototype's **Copy all my data** JSON imports too.
-- **Sync between devices.** Each device fetches what changed when the window regains focus and every 30 s. If two devices edit the same item, the newer edit wins. Window positions are saved too, so the desk looks the same everywhere.
+- **Sync between devices.** Each device fetches what changed when the window regains focus and every 30 s. If two devices edit the same item (or folder), the newer edit wins. Window positions are saved too, so the desk looks the same everywhere.
 
 ### Planner
 
 `POST /api/planner` streams the reply as server-sent events. Every message includes:
 
-- the current date and time in Dubai
-- both project names and notes
-- every open item from 14 days ago to 60 days ahead, plus undated ones
-- anything finished in the last 7 days
+- the current date and time in your time zone
+- every project folder (id, name, colour, notes)
+- every open item from 14 days ago to 60 days ahead, plus undated ones, and anything finished in the last 7 days
+- tracked time, alarms, recent notebook pages, the theme, the desk word and the current custom CSS
 
-The model can call an `add_items` tool. It's told to add items only when you ask. The items appear on the calendar straight away, and the reply shows "✓ Added n to your calendar". If the main model declines a request, Anthropic's server-side fallback retries it on another model.
+**planner.chat keeps separate chats**, one per task: pick one from the list at the top, or press **+ New**. A new chat is named after its first message; **Rename** and **Delete chat** are in the footer.
+
+**The planner can change anything** with its tools, and it's told to act rather than explain:
+
+- to-dos, events and meetings (add, move, rename, re-file, mark done, delete)
+- alarms and countdowns, the time tracker and the notebook
+- project folders: `add_project` ("make another project folder called Atlas"), `update_project` (rename, recolour, notes, order) and `delete_project`
+- the look: `set_custom_css` writes CSS that's added after the desk's own styles ("make the last ten days green", "bigger text in my to-do list"). Rows, calendar days, activity squares, timer sessions and meetings carry `data-date` / `data-type` / `data-done` / `data-late` / `data-project` attributes so it can pick out exactly what you mean. The system prompt includes a map of the desk's selectors and colour variables.
+- the theme, sound and the big ASCII word, and which windows are open and where they sit
+
+Custom CSS is cleaned on the server and again in the browser: `url()`, `image-set()`, `@import` and backslash escapes are removed, so it can't load anything from elsewhere. It's put on the page as text, it's off while the desk is locked (so it can never touch the lock screen), and **View → Reset custom look** removes it. If a look ever makes the desk unusable, open the address with `?safe` on the end to load without it.
+
+What the planner changes appears straight away. If the main model declines a request, Anthropic's server-side fallback retries it on another model.
 
 ### feed.app (random Substack articles)
 
@@ -255,7 +268,7 @@ prototype/           the original prototype
   - Out-of-month day numbers in the calendar use the muted colour instead of 35% opacity.
   - In the light theme, red and green text uses a slightly darker shade.
 - **Quick add:**
-  - It needs `#1` / `#2` for projects, so "buy 1 milk" stays a plain to-do.
+  - It needs a `#`: `#1`, `#2`, … pick folders in desk order and `#name` picks one by name (spaces left out), so "buy 1 milk" stays a plain to-do.
   - It only matches real weekday names, so "fix monitor" isn't dated Monday.
 - **Window stacking** stays below the menus however long the desk is open.
 - **Change password:** the lock screen in this mode has a **Cancel** link.

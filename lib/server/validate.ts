@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { ID_RE } from '@/lib/shared/ids';
+import { MAX_CSS, cleanCss, cleanWord } from '@/lib/shared/look';
 import { HEX_RE, PROJECT_ID_RE, isProjectKey } from '@/lib/shared/projects';
 import { WINDOW_KEYS, type Alarm, type Item, type Note, type Project, type SettingsPatch, type TimeEntry, type WinLayout } from '@/lib/shared/types';
 
@@ -105,6 +106,8 @@ export const ProjectIn = z.object({
 export const SettingsPatchIn = z.object({
   theme: z.enum(['dark', 'light']).optional(),
   sound: z.boolean().optional(),
+  css: z.string().max(MAX_CSS * 2).transform(cleanCss).optional(),
+  deskWord: z.string().max(200).transform(cleanWord).optional(),
 }) satisfies z.ZodType<SettingsPatch, unknown>;
 
 const coord = z.coerce.number().transform((n) => Math.round(Math.max(-5000, Math.min(10000, n))));

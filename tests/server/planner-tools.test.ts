@@ -125,6 +125,29 @@ describe('planner tools act on every app', () => {
     expect((await liveItems(db)).find((x) => x.title === 'Case study')).toBeTruthy();
   });
 
+  it('restyles the desk, changes the desk word and places windows', async () => {
+    const one = await runTool('set_custom_css', { css: '#w-calendar .dc[data-date="2026-11-17"]{background:#2fd06a33}' }, ctx());
+    expect(one.did).toEqual(['Updated the desk’s look']);
+    await runTool('set_custom_css', { css: '.row[data-late]{color:red} .x{background:url(https://evil.test/a.png)}', mode: 'append' }, ctx());
+    let css = (await getSettings(db)).css;
+    expect(css).toContain('data-date="2026-11-17"');
+    expect(css).toContain('.row[data-late]{color:red}');
+    expect(css).not.toContain('url(');
+    const cleared = await runTool('set_custom_css', { css: '', mode: 'replace' }, ctx());
+    expect(cleared.did).toEqual(['Removed the custom look']);
+    css = (await getSettings(db)).css;
+    expect(css).toBe('');
+    expect(cleared.changed?.settings?.css).toBe('');
+
+    const w = await runTool('update_settings', { desk_word: '  hi zara  ' }, ctx());
+    expect(w.did).toEqual(['Desk word is now “hi zara”']);
+    expect((await getSettings(db)).deskWord).toBe('hi zara');
+
+    const placed = await runTool('desk_action', { action: 'place', window: 'calendar', x: 40.4, y: -9, width: 100 }, ctx());
+    expect(placed.ui).toEqual([{ action: 'place', window: 'calendar', x: 40, y: 0, w: 300, h: undefined }]);
+    expect((await runTool('desk_action', { action: 'place', window: 'calendar' }, ctx())).isError).toBe(true);
+  });
+
   it('rejects bad input without writing anything', async () => {
     expect((await runTool('set_alarm', { time: '25:99' }, ctx())).isError).toBe(true);
     expect((await runTool('nope', {}, ctx())).isError).toBe(true);

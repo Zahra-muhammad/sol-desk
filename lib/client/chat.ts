@@ -1,7 +1,7 @@
 'use client';
 
 import type { Alarm, ChatInfo, ChatMessage, Item, Note, Project, Settings, TimeEntry } from '@/lib/shared/types';
-import { closeWin, loadChatMessages, lockNow, openWin, receiveRecords, receiveSettings, rememberChat, showDesktop, toast } from './actions';
+import { closeWin, isPhone, loadChatMessages, lockNow, openWin, receiveRecords, receiveSettings, rememberChat, setGeo, showDesktop, toast } from './actions';
 import { call } from './api';
 import { snd } from './sound';
 import { S, setDesk, type WinKey } from './store';
@@ -11,7 +11,7 @@ type PlannerEvent =
   | { type: 'text'; text: string }
   | ({ type: 'changed' } & Changed)
   | { type: 'added'; items: Item[] }
-  | { type: 'ui'; action: 'open' | 'close' | 'desktop' | 'lock'; window?: WinKey }
+  | { type: 'ui'; action: 'open' | 'close' | 'desktop' | 'lock' | 'place'; window?: WinKey; x?: number; y?: number; w?: number; h?: number }
   | { type: 'done'; user: ChatMessage; assistant: ChatMessage; chat: ChatInfo }
   | { type: 'error'; error: string };
 
@@ -70,6 +70,12 @@ export async function ask(q: string) {
       } else if (ev.type === 'ui') {
         if (ev.action === 'open' && ev.window) openWin(ev.window);
         else if (ev.action === 'close' && ev.window) closeWin(ev.window);
+        else if (ev.action === 'place' && ev.window) {
+          openWin(ev.window, { silent: true });
+          // Phones show one full-screen window at a time, so there's nothing to move.
+          const g = S().geo[ev.window];
+          if (g && !isPhone()) setGeo(ev.window, { x: ev.x ?? g.x, y: ev.y ?? g.y, w: ev.w ?? g.w, h: ev.h ?? g.h });
+        }
         else if (ev.action === 'desktop') showDesktop();
         else if (ev.action === 'lock') setTimeout(() => lockNow('enter'), 1200);
       } else if (ev.type === 'done') {
